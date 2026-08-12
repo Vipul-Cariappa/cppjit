@@ -11,6 +11,7 @@ include(GNUInstallDirs)
 # This option won't make a lot of sense since we only ship the shared library in site-packages
 # Perhaps this should permanently be OFF and users can build their own CppInterOp if they want to run the tests?
 option(CPPJIT_ENABLE_CPPINTEROP_TESTS "enable CppInterOp tests" OFF)
+option(CPPJIT_BUILD_CPPINTEROP "build CppInterOp as a sub-project; OFF uses a prebuilt install at CPPINTEROP_INSTALL_DIR" ON)
 set(CPPINTEROP_GIT_REPOSITORY "https://github.com/compiler-research/CppInterOp.git" CACHE STRING "")
 set(CPPINTEROP_GIT_TAG "3103be92baa66a5e78e3a7c6207d83d4623ca956" CACHE STRING "")
 
@@ -68,20 +69,34 @@ endif()
 
 # CPPINTEROP_DIR should resolve to the final installed location at runtime.
 # ask for site-packages path; fall back to CMAKE_INSTALL_PREFIX for standalone builds.
-execute_process(
-    COMMAND ${Python_EXECUTABLE} -c "import sysconfig; print(sysconfig.get_path('platlib'))"
-    OUTPUT_VARIABLE _python_platlib
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-if(_python_platlib)
-    set(CPPINTEROP_INSTALL_DIR "${_python_platlib}/cppjit/cppyy_backend")
-else()
-    set(CPPINTEROP_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/cppjit/cppyy_backend")
+# An explicit -DCPPINTEROP_INSTALL_DIR wins, so a prebuilt CppInterOp can be pointed at.
+set(CPPINTEROP_INSTALL_DIR "" CACHE PATH "CppInterOp prefix baked into libcppyy; derived from site-packages when empty")
+if(NOT CPPINTEROP_INSTALL_DIR)
+    execute_process(
+        COMMAND ${Python_EXECUTABLE} -c "import sysconfig; print(sysconfig.get_path('platlib'))"
+        OUTPUT_VARIABLE _python_platlib
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    if(_python_platlib)
+        set(CPPINTEROP_INSTALL_DIR "${_python_platlib}/cppjit/cppyy_backend")
+    else()
+        set(CPPINTEROP_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/cppjit/cppyy_backend")
+    endif()
 endif()
+message(STATUS "CppInterOp prefix: ${CPPINTEROP_INSTALL_DIR}")
 
 # Include cmake for CppInterOp config and build using ExternalProject.
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AddCppInterOp.cmake)
-cppjit_add_cppinterop()
+if(CPPJIT_BUILD_CPPINTEROP)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AddCppInterOp.cmake)
+    cppjit_add_cppinterop()
+else()
+    if(NOT EXISTS "${CPPINTEROP_INSTALL_DIR}/lib/libclangCppInterOp${CMAKE_SHARED_LIBRARY_SUFFIX}")
+        message(FATAL_ERROR
+            "CPPJIT_BUILD_CPPINTEROP=OFF but no prebuilt CppInterOp at ${CPPINTEROP_INSTALL_DIR}\n"
+            "(expected lib/libclangCppInterOp${CMAKE_SHARED_LIBRARY_SUFFIX} and include/ there)")
+    endif()
+    message(STATUS "Using prebuilt CppInterOp, skipping the sub-build")
+endif()
 
 # this libcppyy.so merges both CPyCppyy and clingwrapper
 file(GLOB CPYCPPYY_SOURCES CONFIGURE_DEPENDS src/CPyCppyy/src/*.cxx)
@@ -91,7 +106,9 @@ set(BACKEND_SOURCES
 )
 
 add_library(cppyy SHARED ${CPYCPPYY_SOURCES} ${BACKEND_SOURCES})
-add_dependencies(cppyy CppInterOp)
+if(CPPJIT_BUILD_CPPINTEROP)
+    add_dependencies(cppyy CppInterOp)
+endif()
 
 
 target_compile_definitions(cppyy PRIVATE
@@ -133,16 +150,18 @@ install(TARGETS cppyy
     LIBRARY DESTINATION cppjit
 )
 
-# install CppInterOp libraries and headers
+# install CppInterOp libraries and headers, unless CppInterOp already lives at
+# the destination (prebuilt installed straight into site-packages)
 install(CODE "
-    file(GLOB _interop_libs \"${CPPINTEROP_INSTALL_DIR}/lib/libclangCppInterOp*\")
-    foreach(_lib \${_interop_libs})
-        file(INSTALL \${_lib} DESTINATION \${CMAKE_INSTALL_PREFIX}/cppjit/cppyy_backend/lib)
-    endforeach()
-")
-
-install(CODE "
-    file(INSTALL \"${CPPINTEROP_INSTALL_DIR}/include/\" DESTINATION \${CMAKE_INSTALL_PREFIX}/cppjit/cppyy_backend/include)
+    if(\"${CPPINTEROP_INSTALL_DIR}\" STREQUAL \"\${CMAKE_INSTALL_PREFIX}/cppjit/cppyy_backend\")
+        message(STATUS \"CppInterOp already at the install destination, nothing to copy\")
+    else()
+        file(GLOB _interop_libs \"${CPPINTEROP_INSTALL_DIR}/lib/libclangCppInterOp*\")
+        foreach(_lib \${_interop_libs})
+            file(INSTALL \${_lib} DESTINATION \${CMAKE_INSTALL_PREFIX}/cppjit/cppyy_backend/lib)
+        endforeach()
+        file(INSTALL \"${CPPINTEROP_INSTALL_DIR}/include/\" DESTINATION \${CMAKE_INSTALL_PREFIX}/cppjit/cppyy_backend/include)
+    endif()
 ")
 
 install(DIRECTORY src/CPyCppyy/include/CPyCppyy

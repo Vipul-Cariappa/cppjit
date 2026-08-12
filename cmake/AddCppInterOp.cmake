@@ -7,6 +7,8 @@ include(ExternalProject)
 option(CPPJIT_USE_CLING "Build CppInterOp against a prebuilt Cling C++ Interpreter (ROOT)" OFF)
 mark_as_advanced(CPPJIT_USE_CLING)
 
+set(CPPINTEROP_SOURCE_DIR "" CACHE PATH "Local CppInterOp checkout; when set, skips the git clone")
+
 set(Cling_DIR "" CACHE PATH "Cling CMake config dir; derived from LLVM_DIR when empty (cling mode only)")
 # Surface Cling_DIR in ccmake/GUI only when cling mode is on.
 if(CPPJIT_USE_CLING)
@@ -59,9 +61,7 @@ function(cppjit_add_cppinterop)
         list(APPEND _args -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER})
     endif()
 
-    ExternalProject_Add(CppInterOp
-        GIT_REPOSITORY ${CPPINTEROP_GIT_REPOSITORY}
-        GIT_TAG        ${CPPINTEROP_GIT_TAG}
+    set(_ep_common
         PREFIX         "${CMAKE_BINARY_DIR}/CppInterOp"
         CMAKE_ARGS     ${_args}
         BUILD_BYPRODUCTS
@@ -72,4 +72,23 @@ function(cppjit_add_cppinterop)
         LOG_INSTALL    ON
         LOG_OUTPUT_ON_FAILURE ON
     )
+
+    # A local checkout is built in place (working-tree changes included); the
+    # binary dir still lives under PREFIX, so an existing build/ is untouched.
+    if(CPPINTEROP_SOURCE_DIR)
+        message(STATUS "CppInterOp source: ${CPPINTEROP_SOURCE_DIR} (local, no clone)")
+        ExternalProject_Add(CppInterOp
+            SOURCE_DIR       "${CPPINTEROP_SOURCE_DIR}"
+            DOWNLOAD_COMMAND ""
+            UPDATE_COMMAND   ""
+            BUILD_ALWAYS     ON
+            ${_ep_common}
+        )
+    else()
+        ExternalProject_Add(CppInterOp
+            GIT_REPOSITORY ${CPPINTEROP_GIT_REPOSITORY}
+            GIT_TAG        ${CPPINTEROP_GIT_TAG}
+            ${_ep_common}
+        )
+    endif()
 endfunction()
