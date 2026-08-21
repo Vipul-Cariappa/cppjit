@@ -89,16 +89,25 @@ endif()
 
 # CppInterOp is installed at the location cppjit ships at runtime: ask for the
 # site-packages path; fall back to CMAKE_INSTALL_PREFIX for standalone builds.
-execute_process(
-    COMMAND ${Python_EXECUTABLE} -c "import sysconfig; print(sysconfig.get_path('platlib'))"
-    OUTPUT_VARIABLE _python_platlib
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-if(_python_platlib)
-    set(CPPINTEROP_INSTALL_DIR "${_python_platlib}/cppjit_backend")
-else()
-    set(CPPINTEROP_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/cppjit_backend")
+# Set CPPINTEROP_INSTALL_DIR explicitly to point cppjit at a CppInterOp that
+# already lives elsewhere in the process -- an embedding host that links
+# libclangCppInterOp itself must be dlopen'd through the very same file, or
+# cppjit gets a second copy of the library and with it a second interpreter.
+set(CPPINTEROP_INSTALL_DIR "" CACHE PATH
+    "Prefix cppjit installs and loads CppInterOp from; defaults to the shipped cppjit_backend directory")
+if(NOT CPPINTEROP_INSTALL_DIR)
+    execute_process(
+        COMMAND ${Python_EXECUTABLE} -c "import sysconfig; print(sysconfig.get_path('platlib'))"
+        OUTPUT_VARIABLE _python_platlib
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    if(_python_platlib)
+        set(CPPINTEROP_INSTALL_DIR "${_python_platlib}/cppjit_backend")
+    else()
+        set(CPPINTEROP_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/cppjit_backend")
+    endif()
 endif()
+message(STATUS "CppInterOp install/load prefix: ${CPPINTEROP_INSTALL_DIR}")
 
 # Include cmake for CppInterOp config and build using ExternalProject.
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AddCppInterOp.cmake)
