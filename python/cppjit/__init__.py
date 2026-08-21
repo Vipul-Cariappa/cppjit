@@ -363,7 +363,7 @@ if not ispypy:
     if apipath_extra is None:
         # for the monorepo: headers are at cppjit_backend/include/
         _cppjit_inc = os.path.join(
-            os.path.dirname(os.path.dirname(__file__)), "cppjit_backend", "include"
+            os.path.dirname(os.path.dirname(__file__)), "..", "src",
         )
         if os.path.exists(os.path.join(_cppjit_inc, "cpyrt")):
             apipath_extra = _cppjit_inc
