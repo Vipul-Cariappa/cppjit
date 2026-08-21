@@ -400,6 +400,9 @@ cpyrt::CPPMethod::CPPMethod(interop::TCppScope_t scope,
     fMethod = interop::ReduceReturnType(fMethod, TypeReductionMap[result]);
   if (result && interop::IsLambdaClass(result))
     fMethod = interop::AdaptFunctionForLambdaReturn(fMethod);
+  if (fMethod && interop::IsCUDAFunction(fMethod) &&
+      !interop::IsConstructor(fMethod))
+    interop::AdaptCUDAFunction(fMethod);
 }
 
 //----------------------------------------------------------------------------

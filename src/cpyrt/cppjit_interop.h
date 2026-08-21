@@ -410,6 +410,8 @@ bool IsDestructor(TCppMethod_t method);
 CPPJIT_IMPORT
 bool IsStaticMethod(TCppMethod_t method);
 CPPJIT_IMPORT
+bool IsCUDAFunction(TCppMethod_t fn);
+CPPJIT_IMPORT
 bool IsExplicit(TCppMethod_t method);
 
 // data member reflection information ----------------------------------------
@@ -421,6 +423,8 @@ CPPJIT_IMPORT
 TCppScope_t WrapLambdaFromVariable(TCppScope_t var);
 CPPJIT_IMPORT
 TCppMethod_t AdaptFunctionForLambdaReturn(TCppMethod_t fn);
+CPPJIT_IMPORT
+void AdaptCUDAFunction(TCppMethod_t fn);
 CPPJIT_IMPORT
 TCppType_t GetDatamemberType(TCppScope_t data);
 CPPJIT_IMPORT

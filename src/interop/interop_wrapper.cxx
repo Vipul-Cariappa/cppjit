@@ -1491,6 +1491,10 @@ bool interop::IsStaticMethod(TCppMethod_t method) {
   return Cpp::IsStaticMethod(method);
 }
 
+bool interop::IsCUDAFunction(TCppMethod_t fn) {
+  return Cpp::IsCUDAFunction(TCppScope_t(fn.data));
+}
+
 bool interop::IsExplicit(TCppMethod_t method) {
   return Cpp::IsExplicit(method);
 }
@@ -1561,6 +1565,34 @@ interop::AdaptFunctionForLambdaReturn(interop::TCppMethod_t fn) {
       return TCppMethod_t(res.data);
   }
   return fn;
+}
+
+// A __global__ kernel cannot be called like an ordinary function: it needs an
+// execution configuration. Declare a same-named overload template whose
+// non-type parameters carry the grid and block dimensions, so the launch
+// becomes an ordinary call the binding layer can make, with
+// `kernel[grid, block](args...)` on the Python side supplying the
+// configuration.
+void interop::AdaptCUDAFunction(TCppMethod_t fn) {
+  std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
+
+  std::string fn_name = Cpp::GetQualifiedCompleteName(TCppScope_t(fn.data));
+  std::string signature = interop::GetMethodSignature(fn, true);
+
+  std::ostringstream call;
+  call << "(";
+  for (size_t i = 0, n = interop::GetMethodNumArgs(fn); i < n; i++) {
+    call << interop::GetMethodArgName(fn, i);
+    if (i != n - 1)
+      call << ", ";
+  }
+  call << ")";
+
+  std::ostringstream code;
+  code << "template <int _Grid, int _Block>\n"
+       << "auto " << fn_name << signature << "{ return " << fn_name
+       << "<<<_Grid, _Block>>>" << call.str() << "; }\n";
+  interop::Compile(code.str().c_str());
 }
 
 interop::TCppType_t interop::GetDatamemberType(TCppScope_t var) {

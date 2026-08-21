@@ -348,6 +348,8 @@ bool IsDestructor(TCppMethod_t method);
 RPY_EXPORTED
 bool IsStaticMethod(TCppMethod_t method);
 RPY_EXPORTED
+bool IsCUDAFunction(TCppMethod_t fn);
+RPY_EXPORTED
 bool IsExplicit(TCppMethod_t method);
 
 // data member reflection information ----------------------------------------
@@ -359,6 +361,8 @@ RPY_EXPORTED
 TCppScope_t WrapLambdaFromVariable(TCppScope_t var);
 RPY_EXPORTED
 TCppMethod_t AdaptFunctionForLambdaReturn(TCppMethod_t fn);
+RPY_EXPORTED
+void AdaptCUDAFunction(TCppMethod_t fn);
 RPY_EXPORTED
 TCppType_t GetDatamemberType(TCppScope_t data);
 RPY_EXPORTED
