@@ -4261,6 +4261,23 @@ public:
     gf["const " STRINGVIEW "&"] = gf["std::basic_string_view<char>"];
     gf["std::basic_string_view<char> &"] = gf["std::basic_string_view<char>"];
     gf["const " STRINGVIEW " &"] = gf["std::basic_string_view<char>"];
+    // The typedef spellings, for standard libraries that keep them. libstdc++
+    // desugars std::string to basic_string<char> by the time the type reaches
+    // here; libc++ reports "std::string" for the as-written type, the resolved
+    // type and the canonical type alike, so none of the entries above match and
+    // an argument that is plainly a string ends up on the generic instance
+    // converter. Same set of decorations as basic_string above -- no plain
+    // non-const reference, which STLStringConverter does not handle.
+    gf["std::string"] = gf["std::basic_string<char>"];
+    gf["const std::string&"] = gf["std::basic_string<char>"];
+    gf["const std::string &"] = gf["std::basic_string<char>"];
+    gf["std::string&&"] = gf["std::basic_string<char>&&"];
+    gf["std::string &&"] = gf["std::basic_string<char>&&"];
+    gf["std::string_view"] = gf["std::basic_string_view<char>"];
+    gf["std::string_view&"] = gf["std::basic_string_view<char>"];
+    gf["std::string_view &"] = gf["std::basic_string_view<char>"];
+    gf["const std::string_view&"] = gf["std::basic_string_view<char>"];
+    gf["const std::string_view &"] = gf["std::basic_string_view<char>"];
     gf["std::wstring"] =
         (cf_t) + [](cdims_t) { return new STLWStringConverter{}; };
     gf[WSTRING1] = gf["std::wstring"];
