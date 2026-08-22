@@ -124,7 +124,13 @@ public:
     }
 
     Cpp::AddIncludePath(CPPINTEROP_INCLUDE_DIR);
+#ifndef __EMSCRIPTEN__
+    // Nothing to load under emscripten: the standard library there is libc++,
+    // statically linked into the hosting module. The name also resolves to
+    // something fetchable that is not wasm -- a 404 page -- so the loader
+    // reports "need to see wasm magic number" and leaves a failed entry behind.
     Cpp::LoadLibrary("libstdc++", /* lookup= */ true);
+#endif
 
     // load frequently used headers
     const char* code = "#include <algorithm>\n"
