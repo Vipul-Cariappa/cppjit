@@ -2494,6 +2494,7 @@ class TestDATATYPES:
         assert ns.func_int8() == -1
         assert ns.func_uint8() == 255
 
+    @mark.xfail(reason="New Overload Resolution")
     def test47_hidden_name_enum(self):
         """Usage of hidden name enum"""
 

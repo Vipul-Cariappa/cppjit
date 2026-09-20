@@ -2770,8 +2770,9 @@ static void* PyFunction_AsCPointer(PyObject* pyobject,
     if (pytmpl->fTemplateArgs)
       fullname += cpyrt_PyText_AsString(pytmpl->fTemplateArgs);
     interop::TCppScope_t scope = ((CPPClass*)pytmpl->fTI->fPyClass)->fCppType;
-    interop::TCppMethod_t cppmeth =
-        interop::GetMethodTemplate(scope, fullname, true_signature);
+    std::vector<interop::TCppMethod_t> ambiguous_candidates;
+    interop::TCppMethod_t cppmeth = interop::GetMethodTemplate(
+        scope, fullname, true_signature, ambiguous_candidates);
     if (cppmeth) {
       void* fptr = (void*)interop::GetFunctionAddress(cppmeth, false);
       if (fptr)

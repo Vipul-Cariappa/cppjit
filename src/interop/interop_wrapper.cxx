@@ -222,8 +222,16 @@ static void defineRuntimeHelpers() {
                "(bool)(c1 != c2); } }",
                /*silent=*/false);
 
+  // sentinel type used by AppendTypesSlow(..., /*append_unknown=*/true) when
+  // an argument type can't be resolved, so overload resolution can still
+  // narrow candidates by argument count.
+  Cpp::Declare(R"(namespace __cppjit_internal {
+                  class UnknownType {};
+                  })",
+               /*silent=*/false);
+
   // helper for multiple inheritance
-  Cpp::Declare("namespace __cppjit_internal { struct Sep; }",
+  Cpp::Declare("namespace __cppjit_internal { struct Sep {}; }",
                /*silent=*/false);
 }
 
@@ -365,7 +373,14 @@ interop::TCppType_t interop::GetRealType(TCppType_t type) {
 
 interop::TCppType_t interop::GetPointerType(TCppType_t type) {
   std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
-  return Cpp::GetPointerType(type);
+  Cpp::ValueKind ref = Cpp::GetValueKind(type);
+  TCppType_t pointer_type =
+      Cpp::GetPointerType(Cpp::GetNonReferenceType(type));
+  if (ref == Cpp::ValueKind::LValue)
+    return Cpp::GetReferencedType(pointer_type, /*rvalue=*/false);
+  if (ref == Cpp::ValueKind::RValue)
+    return Cpp::GetReferencedType(pointer_type, /*rvalue=*/true);
+  return pointer_type;
 }
 
 interop::TCppType_t interop::GetReferencedType(TCppType_t type, bool rvalue) {
@@ -472,7 +487,8 @@ static bool is_identifier(std::string_view s) {
 // returns true if no new type was added.
 bool interop::AppendTypesSlow(const std::string& name,
                               std::vector<Cpp::TemplateArgInfo>& types,
-                              interop::TCppScope_t parent) {
+                              interop::TCppScope_t parent,
+                              bool append_unknown) {
 
   // Add no new type if string is empty
   if (name.empty())
@@ -494,8 +510,17 @@ bool interop::AppendTypesSlow(const std::string& name,
   };
 
   std::string resolved_name = name;
-  replace_all(resolved_name, "std::initializer_list<",
-              "std::vector<"); // replace initializer_list with vector
+  // Previously this textually rewrote "std::initializer_list<" to
+  // "std::vector<" so the trampoline's SFINAE-style lookup wouldn't choke on
+  // initializer_list's deduction rules. That substitution silently swaps the
+  // resolved TemplateArgInfo's type from initializer_list<T> to vector<T>,
+  // which Cpp::BestOverloadFunctionMatch/BestOverloadFunctionMatchImpl now
+  // rely on being the real type: a genuine initializer_list<T> argument
+  // must be recognized as such to match constructors/functions taking
+  // std::initializer_list<T> (the fallback matcher already has a dedicated
+  // initializer_list<->initializer_list<T> promotion for the cases that
+  // still need help), so no longer rewrite it here.
+  (void)replace_all;
 
   // If we have a single identifier, we don't need anything complicated.
   // Try scoped lookup first (catches type aliases / nested types declared
@@ -572,6 +597,12 @@ bool interop::AppendTypesSlow(const std::string& name,
     }
 
     if (!type) {
+      if (append_unknown) {
+        static interop::TCppType_t unknown_type = interop::GetTypeFromScope(
+            interop::GetScope("__cppjit_internal::UnknownType"));
+        types.emplace_back(unknown_type.data);
+        continue;
+      }
       types.clear();
       return true;
     }
@@ -751,10 +782,12 @@ interop::TCppScope_t interop::GetActualClass(TCppScope_t klass,
                                              TCppObject_t obj) {
   std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
 
-  if (!Cpp::IsClassPolymorphic(klass))
+  if (!obj || !Cpp::IsClassPolymorphic(klass))
     return klass;
 
   const std::type_info* typ = &typeid(*(AutoCastRTTI*)obj.data);
+  if (!typ)
+    return klass;
 
   std::string mangled_name = typ->name();
   std::string demangled_name = Cpp::Demangle(mangled_name);
@@ -1140,17 +1173,8 @@ bool interop::IsSmartPtr(TCppScope_t klass) {
   return false;
 }
 
-bool interop::GetSmartPtrInfo(const std::string& tname, TCppScope_t* raw,
+bool interop::GetSmartPtrInfo(TCppScope_t scope, TCppScope_t* raw,
                               TCppMethod_t* deref) {
-  // TODO: We can directly accept scope instead of name
-  const std::string& rn = ResolveName(tname);
-  if (gSmartPtrTypes.find(rn.substr(0, rn.find("<"))) == gSmartPtrTypes.end())
-    return false;
-
-  if (!raw && !deref)
-    return true;
-
-  TCppScope_t scope = interop::GetScope(rn);
   if (!scope)
     return false;
 
@@ -1168,6 +1192,20 @@ bool interop::GetSmartPtrInfo(const std::string& tname, TCppScope_t* raw,
   if (raw)
     *raw = interop::GetScopeFromType(interop::GetMethodReturnType(ops[0]));
   return (!deref || *deref) && (!raw || *raw);
+}
+
+bool interop::GetSmartPtrInfo(const std::string& tname, TCppScope_t* raw,
+                              TCppMethod_t* deref) {
+  // TODO: We can directly accept scope instead of name
+  const std::string& rn = ResolveName(tname);
+  if (gSmartPtrTypes.find(rn.substr(0, rn.find("<"))) == gSmartPtrTypes.end())
+    return false;
+
+  if (!raw && !deref)
+    return true;
+
+  TCppScope_t scope = interop::GetScope(rn);
+  return interop::GetSmartPtrInfo(scope, raw, deref);
 }
 
 // type offsets --------------------------------------------------------------
@@ -1439,9 +1477,227 @@ bool interop::IsStaticTemplate(TCppScope_t scope, const std::string& name) {
   return is_static;
 }
 
-interop::TCppMethod_t interop::GetMethodTemplate(TCppScope_t scope,
-                                                 const std::string& name,
-                                                 const std::string& proto) {
+bool interop::IsNonStaticMethod(interop::TCppMethod_t func) {
+  return Cpp::IsMethod(func) && !Cpp::IsStaticMethod(func);
+}
+
+bool interop::IsOperator(interop::TCppMethod_t method) {
+  return Cpp::IsOperator(method);
+}
+
+bool interop::IsConversionOperator(interop::TCppMethod_t method) {
+  return Cpp::IsConversionOperator(method);
+}
+
+namespace {
+// Returns true if typ1 and typ2 are "the same modulo one being a template
+// parameter type" -- i.e. typ2 is a (possibly ref/pointer-qualified)
+// template parameter that we should treat as a wildcard match for typ1.
+bool IsTemplateParamEquivalentTypes(interop::TCppType_t typ1,
+                                    interop::TCppType_t typ2,
+                                    Cpp::QualKind& qual, Cpp::ValueKind& ref,
+                                    bool& pointer) {
+  qual = Cpp::QualKind::None;
+  ref = Cpp::ValueKind::None;
+  pointer = false;
+
+  ref = ref ^ Cpp::GetValueKind(typ1);
+  ref = ref ^ Cpp::GetValueKind(typ2);
+  typ2 = Cpp::IsReferenceType(typ2) ? Cpp::GetNonReferenceType(typ2) : typ2;
+
+  pointer ^= Cpp::IsPointerType(typ1);
+  pointer ^= Cpp::IsPointerType(typ2);
+  typ2 = Cpp::IsPointerType(typ2) ? Cpp::GetPointeeType(typ2) : typ2;
+
+  if (Cpp::IsTemplateParmType(typ2))
+    return true; // we assume template parameter type is equivalent to any type
+  return false;
+}
+
+// Hand-rolled overload matcher used when Cpp::BestOverloadFunctionMatch
+// can't find a viable candidate (e.g. because one argument type is only
+// known "modulo" a promotion/decay that BestOverloadFunctionMatch itself
+// doesn't try). Filters candidates by argument count first, then tries a
+// set of known-safe type substitutions per argument and re-asks
+// Cpp::BestOverloadFunctionMatch; falls back to the sole arg-count survivor
+// as a last resort.
+interop::TCppMethod_t BestOverloadFunctionMatchImpl(
+    const std::vector<interop::TCppMethod_t>& candidates,
+    std::vector<Cpp::TemplateArgInfo>& arg_types,
+    const std::vector<Cpp::TemplateArgInfo>& templ_params,
+    std::vector<interop::TCppMethod_t>& ambiguous_candidates,
+    interop::TCppScope_t /*parent_scope*/, bool is_operator) {
+  std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
+
+  interop::TCppMethod_t cppmeth = Cpp::BestOverloadFunctionMatch(
+      candidates, templ_params, arg_types, ambiguous_candidates, is_operator);
+  if (cppmeth)
+    return cppmeth;
+
+  interop::TCppMethod_t potential_cppmeth = nullptr;
+  bool potential_cppmeth_ambiguous = false;
+  for (auto fn : candidates) {
+    size_t required_arg_count = Cpp::GetFunctionRequiredArgs(fn);
+    size_t arg_count = Cpp::GetFunctionNumArgs(fn);
+    bool skipThis =
+        interop::IsNonStaticMethod(fn) && !interop::IsConstructor(fn);
+    if (skipThis) {
+      arg_count++;
+      required_arg_count++;
+    }
+    if (arg_types.size() > arg_count || arg_types.size() < required_arg_count)
+      continue;
+
+    // we track potential_cppmeth based on number of args only
+    // and not the type of these arguments
+    if (!potential_cppmeth)
+      potential_cppmeth = fn;
+    else
+      potential_cppmeth_ambiguous = true;
+
+    size_t I = 0;
+    for (auto& arg : arg_types) {
+      if (I == 0 && skipThis) {
+        // ignore the this parameter
+        I++;
+        continue;
+      }
+      Cpp::QualKind qual = Cpp::QualKind::None;
+      Cpp::ValueKind ref = Cpp::ValueKind::None;
+      bool pointer = false;
+      static interop::TCppScope_t initializer_list_scope =
+          interop::GetScopeFromType(
+              interop::GetTypeFromScope(interop::GetScope("std::initializer_list")));
+      static interop::TCppType_t string_type =
+          interop::GetRealType(interop::GetTypeFromScope(interop::GetScope("std::string")));
+      static interop::TCppType_t wstring_type =
+          interop::GetRealType(interop::GetTypeFromScope(interop::GetScope("std::wstring")));
+      static interop::TCppType_t char_type = interop::GetType("char");
+      static interop::TCppType_t char_pointer_type =
+          interop::GetPointerType(char_type);
+      static interop::TCppType_t wchar_pointer_type =
+          interop::GetPointerType(interop::GetType("wchar_t"));
+      interop::TCppType_t fn_arg_type =
+          Cpp::GetFunctionArgType(fn, skipThis ? I - 1 : I);
+      interop::TCppType_t old_type = nullptr;
+      if (Cpp::IsEquivalentTypes(arg.m_Type, fn_arg_type, qual, ref, pointer) &&
+          pointer) {
+        // Only promotion to pointer should be allowed.
+        old_type = arg.m_Type;
+        arg.m_Type = interop::GetPointerType(arg.m_Type).data;
+        if (ref != Cpp::ValueKind::None)
+          arg.m_Type = Cpp::GetNonReferenceType(arg.m_Type).data;
+      } else if (Cpp::IsEquivalentTypes(string_type, arg.m_Type, qual, ref,
+                                        pointer) &&
+                 Cpp::IsEquivalentTypes(char_pointer_type, fn_arg_type, qual,
+                                        ref, pointer) &&
+                 Cpp::IsPointerType(Cpp::GetNonReferenceType(
+                     interop::ResolveType(fn_arg_type)))) {
+        // promote std::string to char*
+        old_type = arg.m_Type;
+        arg.m_Type = char_pointer_type.data;
+      } else if (Cpp::IsEquivalentTypes(string_type, arg.m_Type, qual, ref,
+                                        pointer) &&
+                 Cpp::IsEquivalentTypes(char_type, fn_arg_type, qual, ref,
+                                        pointer)) {
+        // promote std::string to char
+        old_type = arg.m_Type;
+        arg.m_Type = char_type.data;
+      } else if (Cpp::IsEquivalentTypes(string_type, fn_arg_type, qual, ref,
+                                        pointer) &&
+                 Cpp::IsEquivalentTypes(char_pointer_type, arg.m_Type, qual,
+                                        ref, pointer) &&
+                 Cpp::IsPointerType(Cpp::GetNonReferenceType(
+                     interop::ResolveType(arg.m_Type)))) {
+        // promote char* to std::string
+        old_type = arg.m_Type;
+        arg.m_Type = string_type.data;
+      } else if (Cpp::IsEquivalentTypes(string_type, arg.m_Type, qual, ref,
+                                        pointer) &&
+                 Cpp::IsEquivalentTypes(wchar_pointer_type, fn_arg_type, qual,
+                                        ref, pointer) &&
+                 Cpp::IsPointerType(Cpp::GetNonReferenceType(
+                     interop::ResolveType(fn_arg_type)))) {
+        // promote std::string to wchar_t*
+        old_type = arg.m_Type;
+        arg.m_Type = wchar_pointer_type.data;
+      } else if (Cpp::IsEquivalentTypes(wstring_type, fn_arg_type, qual, ref,
+                                        pointer) &&
+                 Cpp::IsEquivalentTypes(wchar_pointer_type, arg.m_Type, qual,
+                                        ref, pointer) &&
+                 Cpp::IsPointerType(Cpp::GetNonReferenceType(
+                     interop::ResolveType(arg.m_Type)))) {
+        // promote wchar_t* to std::wstring
+        old_type = arg.m_Type;
+        arg.m_Type = wstring_type.data;
+      } else if (auto ArgD = interop::GetScopeFromType(arg.m_Type),
+                      ParamD = interop::GetScopeFromType(fn_arg_type);
+                 (ArgD && ParamD) &&
+                 Cpp::GetTemplatedDecl(ArgD) == Cpp::GetTemplatedDecl(ParamD) &&
+                 Cpp::GetTemplatedDecl(ArgD) == initializer_list_scope &&
+                 !Cpp::IsTemplateParmType(fn_arg_type)) {
+        // cast from std::initializer_list<python side type> to
+        // std::initializer_list<T> where T is the actual concrete C++
+        // side type for this function
+        old_type = arg.m_Type;
+        arg.m_Type = fn_arg_type.data;
+      } else if (IsTemplateParamEquivalentTypes(arg.m_Type, fn_arg_type, qual,
+                                                ref, pointer)) {
+        // this is a templated type, we want to cast references/pointers
+        old_type = arg.m_Type;
+        if (ref != Cpp::ValueKind::None) {
+          if (Cpp::GetValueKind(arg.m_Type) == ref) {
+            // remove reference
+            arg.m_Type = Cpp::GetNonReferenceType(arg.m_Type).data;
+          } else {
+            // create a reference
+            arg.m_Type =
+                Cpp::GetReferencedType(Cpp::GetNonReferenceType(arg.m_Type),
+                                      ref == Cpp::ValueKind::RValue)
+                    .data;
+          }
+        }
+        if (pointer) {
+          if (Cpp::IsPointerType(arg.m_Type)) {
+            // remove pointer
+            arg.m_Type = Cpp::GetPointeeType(arg.m_Type).data;
+          } else {
+            // add pointer
+            arg.m_Type = interop::GetPointerType(arg.m_Type).data;
+          }
+        }
+        if (old_type == arg.m_Type)
+          old_type = nullptr;
+      }
+      if (old_type) {
+        if (!cppmeth) {
+          cppmeth = Cpp::BestOverloadFunctionMatch(
+              candidates, {}, arg_types, ambiguous_candidates, is_operator);
+        } else if (interop::TCppMethod_t new_meth = Cpp::BestOverloadFunctionMatch(
+                       candidates, {}, arg_types, ambiguous_candidates,
+                       is_operator);
+                   new_meth && new_meth != cppmeth) {
+          return nullptr; // ambiguous, raise diagnostic
+        }
+        arg.m_Type = old_type.data;
+      }
+      I++;
+    }
+  }
+
+  // proper argument type match failed
+  // trying improper argument length match
+  if (!cppmeth && !potential_cppmeth_ambiguous &&
+      !Cpp::IsTemplatedFunction(potential_cppmeth))
+    cppmeth = potential_cppmeth;
+  return cppmeth;
+}
+} // namespace
+
+interop::TCppMethod_t interop::GetMethodTemplate(
+    TCppScope_t scope, const std::string& name, const std::string& proto,
+    std::vector<interop::TCppMethod_t>& ambiguous_candidates,
+    bool include_non_templated) {
   std::string pureName;
   std::string explicit_params;
 
@@ -1458,6 +1714,10 @@ interop::TCppMethod_t interop::GetMethodTemplate(TCppScope_t scope,
 
   std::vector<interop::TCppMethod_t> unresolved_candidate_methods;
   Cpp::GetClassTemplatedMethods(pureName, scope, unresolved_candidate_methods);
+  if (include_non_templated) {
+    for (auto fn : Cpp::GetFunctionsUsingName(scope, pureName))
+      unresolved_candidate_methods.push_back(fn);
+  }
   if (unresolved_candidate_methods.empty() && name.find("operator") == 0) {
     // try operators
     interop::GetClassOperators(scope, pureName, unresolved_candidate_methods);
@@ -1466,33 +1726,101 @@ interop::TCppMethod_t interop::GetMethodTemplate(TCppScope_t scope,
   // cpyrt assumes that we attempt instantiation here
   std::vector<Cpp::TemplateArgInfo> arg_types;
   std::vector<Cpp::TemplateArgInfo> templ_params;
-  interop::AppendTypesSlow(proto, arg_types, scope);
-  interop::AppendTypesSlow(explicit_params, templ_params, scope);
-  interop::TCppMethod_t cppmeth = nullptr;
-  cppmeth = Cpp::BestOverloadFunctionMatch(unresolved_candidate_methods,
-                                           templ_params, arg_types);
+  interop::AppendTypesSlow(proto, arg_types, scope, /*append_unknown=*/true);
+  interop::AppendTypesSlow(explicit_params, templ_params, scope,
+                           /*append_unknown=*/true);
+
+  std::vector<interop::TCppMethod_t> candidate_methods;
+  for (auto fn : unresolved_candidate_methods)
+    if (!interop::IsDeletedMethod(fn))
+      candidate_methods.push_back(fn);
+
+  // Cpp::BestOverloadFunctionMatch treats arg_types[0] as the implicit
+  // object argument for non-static, non-constructor candidates (it slices
+  // it off before matching the rest against the parameter list). proto only
+  // ever carries the user-visible call arguments, so synthesize that slot
+  // here rather than push the concern onto every call site.
+  bool needs_this = false;
+  for (auto fn : candidate_methods) {
+    if (interop::IsNonStaticMethod(fn) && !interop::IsConstructor(fn)) {
+      needs_this = true;
+      break;
+    }
+  }
+  if (needs_this) {
+    interop::TCppType_t this_type =
+        interop::GetReferencedType(interop::GetTypeFromScope(scope),
+                                   /*rvalue=*/false);
+    arg_types.insert(arg_types.begin(), Cpp::TemplateArgInfo(this_type.data));
+  }
+
+  interop::TCppMethod_t cppmeth =
+      BestOverloadFunctionMatchImpl(candidate_methods, arg_types, templ_params,
+                                    ambiguous_candidates, scope,
+                                    /*is_operator=*/false);
+  if (cppmeth)
+    return TCppMethod_t(cppmeth.data);
 
   // If overload resolution failed but explicit template arguments were
-  // supplied, fall back to direct template-argument substitution: ask Sema
-  // to instantiate each candidate with the explicit args. Sema's SFINAE
-  // rejects overloads whose substitution fails (e.g. the initializer_list
-  // form of std::make_any with non-init-list explicit args), so iterating
-  // gives back exactly the viable specialisation. The wrapper-side argument
-  // conversion then handles e.g. taking the address of an instance when the
-  // substituted parameter is a pointer.
-  if (!cppmeth && !templ_params.empty()) {
-    for (const auto& cand : unresolved_candidate_methods) {
-      if (Cpp::DeclRef spec = Cpp::InstantiateTemplate(
-              TCppScope_t(cand.data), templ_params.data(), templ_params.size(),
-              /*instantiate_body=*/false)) {
-        cppmeth = spec.data;
-        break;
-      }
-    }
+  // supplied and there's exactly one unresolved candidate, fall back to
+  // direct template-argument substitution: ask Sema to instantiate that
+  // candidate with the explicit args. Sema's SFINAE rejects a substitution
+  // that fails (e.g. the initializer_list form of std::make_any with
+  // non-init-list explicit args). The wrapper-side argument conversion then
+  // handles e.g. taking the address of an instance when the substituted
+  // parameter is a pointer.
+  if (unresolved_candidate_methods.size() == 1 && !templ_params.empty()) {
+    cppmeth = Cpp::InstantiateTemplate(
+                  TCppScope_t(unresolved_candidate_methods[0].data),
+                  templ_params.data(), templ_params.size(),
+                  /*instantiate_body=*/false)
+                  .data;
   }
 
   return TCppMethod_t(cppmeth.data);
   // if it fails, use Sema to propogate info about why it failed (DeductionInfo)
+}
+
+interop::TCppMethod_t interop::BestOverloadFunctionMatch(
+    const std::vector<interop::TCppMethod_t>& candidates,
+    const std::string& proto,
+    std::vector<interop::TCppMethod_t>& ambiguous_candidates,
+    TCppScope_t parent_scope, bool is_operator) {
+  std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
+  std::vector<Cpp::TemplateArgInfo> arg_types;
+  if (!proto.empty() &&
+      interop::AppendTypesSlow(proto, arg_types, parent_scope,
+                               /*append_unknown=*/true))
+    return nullptr;
+  std::vector<interop::TCppMethod_t> non_deleted;
+  for (auto fn : candidates)
+    if (!interop::IsDeletedMethod(fn))
+      non_deleted.push_back(fn);
+
+  // As in GetMethodTemplate: candidates that are non-static, non-constructor
+  // methods need a genuine implicit-object argument at arg_types[0]. Build
+  // it directly as a TypeRef (a real reference type) rather than asking the
+  // caller to spell it in `proto` and round-trip it through AppendTypesSlow's
+  // string-based template-argument trampoline, which does not reliably
+  // preserve reference-ness (and Sema's AddMethodCandidate asserts the
+  // implicit object argument classifies as an lvalue).
+  for (auto fn : non_deleted) {
+    if (interop::IsNonStaticMethod(fn) && !interop::IsConstructor(fn)) {
+      interop::TCppScope_t owner =
+          interop::GetParentScope(interop::TCppScope_t(fn.data));
+      if (owner) {
+        interop::TCppType_t this_type = interop::GetReferencedType(
+            interop::GetTypeFromScope(owner), /*rvalue=*/false);
+        arg_types.insert(arg_types.begin(),
+                         Cpp::TemplateArgInfo(this_type.data));
+      }
+      break;
+    }
+  }
+
+  return BestOverloadFunctionMatchImpl(non_deleted, arg_types, {},
+                                       ambiguous_candidates, parent_scope,
+                                       is_operator);
 }
 
 static inline std::string type_remap(const std::string& n1,
@@ -1523,14 +1851,15 @@ void interop::GetClassOperators(interop::TCppScope_t klass,
                    /*kind=*/Cpp::OperatorArity::kBoth);
 }
 
-interop::TCppMethod_t interop::GetGlobalOperator(TCppScope_t scope,
-                                                 const std::string& lc,
-                                                 const std::string& rc,
-                                                 const std::string& opname) {
+interop::TCppMethod_t interop::GetGlobalOperator(
+    TCppScope_t scope, const std::string& lc, const std::string& rc,
+    const std::string& opname,
+    std::vector<interop::TCppMethod_t>& ambiguous_candidates) {
   std::string rc_type = type_remap(rc, lc);
   std::string lc_type = type_remap(lc, rc);
 
   std::vector<TCppMethod_t> overloads;
+  std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
   Cpp::GetOperator(scope, Cpp::GetOperatorFromSpelling(opname), overloads,
                    /*kind=*/Cpp::OperatorArity::kBoth);
 
@@ -1555,8 +1884,8 @@ interop::TCppMethod_t interop::GetGlobalOperator(TCppScope_t scope,
     else
       return nullptr;
   }
-  interop::TCppMethod_t cppmeth =
-      Cpp::BestOverloadFunctionMatch(overloads, {}, arg_types);
+  interop::TCppMethod_t cppmeth = Cpp::BestOverloadFunctionMatch(
+      overloads, {}, arg_types, ambiguous_candidates, /*is_operator=*/true);
   if (cppmeth)
     return cppmeth;
   return nullptr;

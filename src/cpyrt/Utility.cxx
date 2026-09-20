@@ -266,8 +266,9 @@ static inline cpyrt::PyCallable* BuildOperator(const std::string& lcname,
                                                bool reverse = false) {
   // Helper to find a function with matching signature in 'funcs'.
 
+  std::vector<interop::TCppMethod_t> ambiguous_candidates;
   interop::TCppMethod_t meth =
-      interop::GetGlobalOperator(scope, lcname, rcname, op);
+      interop::GetGlobalOperator(scope, lcname, rcname, op, ambiguous_candidates);
   if (!meth)
     return nullptr;
 
@@ -391,8 +392,9 @@ cpyrt::Utility::FindBinaryOperator(const std::string& lcname,
       }
       fname << lcname << ", " << rcname << ">";
       proto << "const " << lcname << "&, const " << rcname;
-      interop::TCppMethod_t method =
-          interop::GetMethodTemplate(s_intern, fname.str(), proto.str());
+      std::vector<interop::TCppMethod_t> ambiguous_candidates;
+      interop::TCppMethod_t method = interop::GetMethodTemplate(
+          s_intern, fname.str(), proto.str(), ambiguous_candidates);
       if (method)
         pyfunc = new CPPFunction(s_intern, method);
     }
@@ -417,9 +419,10 @@ static inline std::string AnnotationAsText(PyObject* pyobj) {
   return cpyrt_PyText_AsString(pyobj);
 }
 
-static bool AddTypeName(std::string& tmpl_name, PyObject* tn, PyObject* arg,
-                        cpyrt::Utility::ArgPreference pref,
-                        int* pcnt = nullptr) {
+bool cpyrt::Utility::AddTypeName(std::string& tmpl_name, PyObject* tn,
+                                 PyObject* arg,
+                                 cpyrt::Utility::ArgPreference pref,
+                                 int* pcnt) {
   // Determine the appropriate C++ type for a given Python type; this is a
   // helper because it can recurse if the type is list or tuple and needs
   // matching on std::vector.

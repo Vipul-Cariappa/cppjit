@@ -53,6 +53,7 @@ public:
     ~MethodInfo_t();
 
     std::string fName;
+    interop::TCppScope_t fScope{};
     CPPOverload::DispatchMap_t fDispatchMap;
     CPPOverload::Methods_t fMethods;
     PyObject* fDoc;
@@ -66,7 +67,11 @@ public:
   };
 
 public:
-  void Set(const std::string& name, std::vector<PyCallable*>& methods);
+  void Set(const std::string& name, interop::TCppScope_t scope,
+          std::vector<PyCallable*>& methods);
+  void Set(const std::string& name, std::vector<PyCallable*>& methods) {
+    Set(name, interop::TCppScope_t{}, methods);
+  }
   void AdoptMethod(PyCallable* pc);
   void MergeOverload(CPPOverload* meth);
 
@@ -101,20 +106,32 @@ template <typename T> inline bool CPPOverload_CheckExact(T* object) {
 
 //- creation -----------------------------------------------------------------
 inline CPPOverload* CPPOverload_New(const std::string& name,
+                                    interop::TCppScope_t scope,
                                     std::vector<PyCallable*>& methods) {
   // Create and initialize a new method proxy from the overloads.
   CPPOverload* pymeth = (CPPOverload*)CPPOverload_Type.tp_new(&CPPOverload_Type,
                                                               nullptr, nullptr);
-  pymeth->Set(name, methods);
+  pymeth->Set(name, scope, methods);
   return pymeth;
 }
 
 inline CPPOverload* CPPOverload_New(const std::string& name,
+                                    std::vector<PyCallable*>& methods) {
+  return CPPOverload_New(name, interop::TCppScope_t{}, methods);
+}
+
+inline CPPOverload* CPPOverload_New(const std::string& name,
+                                    interop::TCppScope_t scope,
                                     PyCallable* method) {
   // Create and initialize a new method proxy from the method.
   std::vector<PyCallable*> p;
   p.push_back(method);
-  return CPPOverload_New(name, p);
+  return CPPOverload_New(name, scope, p);
+}
+
+inline CPPOverload* CPPOverload_New(const std::string& name,
+                                    PyCallable* method) {
+  return CPPOverload_New(name, interop::TCppScope_t{}, method);
 }
 
 } // namespace cppjit::cpyrt

@@ -33,6 +33,15 @@ public:
   virtual int GetPriority() = 0;
   virtual bool IsGreedy() = 0;
 
+  // Underlying C++ method/function this callable wraps, used by
+  // CPPOverload's dispatch to feed interop::BestOverloadFunctionMatch;
+  // nullptr for callables with no single underlying function (e.g. a
+  // Python-side pythonization callback).
+  virtual interop::TCppMethod_t GetMethod() { return nullptr; }
+  virtual bool IsOperator() { return false; }
+  virtual bool IsConversionOperator() { return false; }
+  virtual bool IsStaticMethod() { return false; }
+
   virtual int GetMaxArgs() = 0;
   virtual PyObject* GetCoVarNames() = 0;
   virtual PyObject* GetArgDefault(int /* iarg */, bool silent = true) = 0;

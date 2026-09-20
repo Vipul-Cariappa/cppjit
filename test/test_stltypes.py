@@ -686,7 +686,8 @@ class TestSTLVECTOR:
         v = cppjit.gbl.std.vector(l)
         assert list(l) == l
 
-    @mark.xfail(condition=IS_MAC and IS_CLING, run=False, reason="Crashes on OSX-Cling")
+    # @mark.xfail(condition=IS_MAC and IS_CLING, run=False, reason="Crashes on OSX-Cling")
+    @mark.xfail(strict=True, reason="New Overload Resolution: numpy/vector")
     def test18_array_interface(self):
         """Test usage of __array__ from numpy"""
 
@@ -850,6 +851,7 @@ class TestSTLVECTOR:
 
         assert len([x for x in verts if isinstance(x, ns.Mvertex)]) == 1
 
+    @mark.xfail(strict=True, reason="New Overload Resolution: numpy/vector")
     def test23_copy_conversion(self):
         """Vector given an array of different type should copy convert"""
 

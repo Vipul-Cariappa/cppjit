@@ -190,8 +190,9 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
 
   // the following causes instantiation as necessary
   interop::TCppScope_t scope = ((CPPClass*)fTI->fPyClass)->fCppType;
+  std::vector<interop::TCppMethod_t> ambiguous_candidates;
   interop::TCppMethod_t cppmeth =
-      interop::GetMethodTemplate(scope, fname, proto);
+      interop::GetMethodTemplate(scope, fname, proto, ambiguous_candidates);
   if (cppmeth) { // overload stops here
     // A successful instantiation needs to be cached to pre-empt future
     // instantiations. There are two names involved, the original asked (which
@@ -219,8 +220,9 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
         pos = proto.find("initializer_list", pos + 6);
       }
 
-      interop::TCppMethod_t m2 =
-          interop::GetMethodTemplate(scope, fname, proto);
+      std::vector<interop::TCppMethod_t> ambiguous_candidates2;
+      interop::TCppMethod_t m2 = interop::GetMethodTemplate(
+          scope, fname, proto, ambiguous_candidates2);
       if (m2 && m2 != cppmeth) {
         // replace if the new method with vector was found; otherwise just
         // continue with the previously found method with initializer_list.
@@ -804,6 +806,7 @@ static PyObject* tpp_overload(TemplateProxy* pytmpl, PyObject* args) {
 
   interop::TCppScope_t scope = nullptr;
   interop::TCppMethod_t cppmeth = nullptr;
+  std::vector<interop::TCppMethod_t> ambiguous_candidates;
   std::string proto;
 
   if (PyArg_ParseTuple(args, const_cast<char*>("s|i:__overload__"), &sigarg,
@@ -832,7 +835,8 @@ static PyObject* tpp_overload(TemplateProxy* pytmpl, PyObject* args) {
 
     scope = ((CPPClass*)pytmpl->fTI->fPyClass)->fCppType;
     cppmeth = interop::GetMethodTemplate(scope, pytmpl->fTI->fCppName,
-                                         proto.substr(1, proto.size() - 2));
+                                         proto.substr(1, proto.size() - 2),
+                                         ambiguous_candidates);
   } else if (PyArg_ParseTuple(args, const_cast<char*>("O|i:__overload__"),
                               &sigarg_tuple, &want_const)) {
     PyErr_Clear();
@@ -870,7 +874,8 @@ static PyObject* tpp_overload(TemplateProxy* pytmpl, PyObject* args) {
 
     scope = ((CPPClass*)pytmpl->fTI->fPyClass)->fCppType;
     cppmeth = interop::GetMethodTemplate(scope, pytmpl->fTI->fCppName,
-                                         proto.substr(1, proto.size() - 2));
+                                         proto.substr(1, proto.size() - 2),
+                                         ambiguous_candidates);
   } else {
     PyErr_Format(PyExc_TypeError, "Unexpected arguments to __overload__");
     return nullptr;

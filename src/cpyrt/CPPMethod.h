@@ -70,6 +70,13 @@ public:
 
   int GetArgMatchScore(PyObject* args_tuple) override;
 
+  interop::TCppMethod_t GetMethod() override { return fMethod; }
+  bool IsOperator() override { return interop::IsOperator(fMethod); }
+  bool IsConversionOperator() override {
+    return interop::IsConversionOperator(fMethod);
+  }
+  bool IsStaticMethod() override { return interop::IsStaticMethod(fMethod); }
+
 public:
   PyObject* Call(CPPInstance*& self, cpyrt_PyArgs_t args, size_t nargsf,
                  PyObject* kwds, CallContext* ctxt = nullptr) override;
@@ -83,7 +90,6 @@ protected:
                          CallContext* ctxt = nullptr);
   PyObject* Execute(void* self, ptrdiff_t offset, CallContext* ctxt = nullptr);
 
-  interop::TCppMethod_t GetMethod() { return fMethod; }
   interop::TCppScope_t GetScope() { return fScope; }
   Executor* GetExecutor() { return fExecutor; }
   std::string GetSignatureString(bool show_formalargs = true);

@@ -34,8 +34,13 @@ else()
 endif()
 
 function(cppjit_add_cppinterop)
-    # An explicit CppInterOp_DIR is authoritative, like LLVM_DIR below.
-    if(DEFINED CppInterOp_DIR)
+    # An explicit CppInterOp_DIR is authoritative, like LLVM_DIR below. Test
+    # truthiness, not DEFINED: a prior find_package(... QUIET) in this same
+    # cache (e.g. scikit-build-core's separate metadata/build configure
+    # passes) leaves CppInterOp_DIR cached as literal "...-NOTFOUND", which
+    # is still DEFINED and would otherwise force this REQUIRED branch on the
+    # second configure even though no external CppInterOp was ever supplied.
+    if(CppInterOp_DIR)
         find_package(CppInterOp CONFIG REQUIRED PATHS "${CppInterOp_DIR}" NO_DEFAULT_PATH)
     else()
         find_package(CppInterOp CONFIG QUIET)

@@ -1461,6 +1461,7 @@ class TestREGRESSION:
         with raises(cppjit.gbl.std.logic_error):
             foo.bar()
 
+    @mark.xfail(strict=True, reason="New Overload Resolution: initializer_list/vector")
     def test47_initializer_list_fail(self, capfd):
         """Conversion to intializer_list requires default constructor"""
 

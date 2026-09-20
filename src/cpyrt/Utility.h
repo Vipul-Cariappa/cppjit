@@ -41,6 +41,12 @@ PyCallable* FindBinaryOperator(
 
 // helper for template classes and methods
 enum ArgPreference { kNone, kPointer, kReference, kValue };
+// Determine the appropriate C++ type name for a given Python type; appended
+// onto tmpl_name. Used both for template argument construction and (by
+// CPPOverload's overload-resolution dispatch) for building the actual
+// argument-type proto passed to interop::BestOverloadFunctionMatch.
+bool AddTypeName(std::string& tmpl_name, PyObject* tn, PyObject* arg,
+                 ArgPreference pref, int* pcnt = nullptr);
 std::string ConstructTemplateArgs(PyObject* pyname, PyObject* tpArgs,
                                   PyObject* args = nullptr,
                                   ArgPreference = kNone, int argoff = 0,

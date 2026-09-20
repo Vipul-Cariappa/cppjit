@@ -24,6 +24,9 @@ using namespace cppjit;
 
 namespace cppjit::cpyrt {
 
+extern PyObject* gOverloadResolutionException;
+extern PyObject* gOverloadAmbiguityException;
+
 namespace {
 
 // from CPython's instancemethod: Free list for method objects to safe
@@ -129,12 +132,6 @@ public:
 // helper to test whether a method is used in a pseudo-function modus
 static inline bool IsPseudoFunc(CPPOverload* pymeth) {
   return pymeth->fMethodInfo->fFlags & CallContext::kIsPseudoFunc;
-}
-
-// helper to sort on method priority
-static int PriorityCmp(const std::pair<int, PyCallable*>& left,
-                       const std::pair<int, PyCallable*>& right) {
-  return left.first > right.first;
 }
 
 // return helper
@@ -633,95 +630,159 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
     ResetCallState(pymeth->fSelf, im_self);
   }
 
-  // ... otherwise loop over all methods and find the one that does not fail
-  if (!IsSorted(mflags)) {
-    // sorting is based on priority, which is not stored on the method as it is
-    // used only once, so copy the vector of methods into one where the priority
-    // can be stored during sorting
-    std::vector<std::pair<int, PyCallable*>> pm;
-    pm.reserve(methods.size());
-    for (auto ptr : methods)
-      pm.emplace_back(ptr->GetPriority(), ptr);
-    std::stable_sort(pm.begin(), pm.end(), PriorityCmp);
-    for (CPPOverload::Methods_t::size_type i = 0; i < methods.size(); ++i)
-      methods[i] = pm[i].second;
-    pymeth->fMethodInfo->fFlags |= CallContext::kIsSorted;
+  // ... otherwise, use the backend's overload resolution to pick a single
+  // best-matching candidate up front from the actual argument types, rather
+  // than sorting by a heuristic priority and trying each in turn.
+  (void)mflags; // sorting/priority machinery is no longer used here
+
+  std::vector<interop::TCppMethod_t> overloads;
+  overloads.reserve(nMethods);
+  bool is_operator = false;
+  bool is_conversion_operator = false;
+  bool is_static = false;
+  for (auto pc : methods) {
+    if (pc->IsOperator())
+      is_operator = true;
+    if (pc->IsConversionOperator())
+      is_conversion_operator = true;
+    if (pc->IsStaticMethod())
+      is_static = true;
+    overloads.push_back(pc->GetMethod());
+  }
+  (void)is_conversion_operator;
+
+  // proto only ever carries the actual call arguments; the implicit object
+  // argument for non-static candidates is synthesized as a genuine
+  // reference-type TypeRef inside interop::BestOverloadFunctionMatch
+  // itself (see its comment) rather than spelled here as a string, since
+  // that round-trip does not reliably preserve reference-ness.
+  std::string proto;
+
+  // When this overload is invoked unbound (fSelf/im_self null -- true for
+  // every constructor call, and also for a plain instance method accessed
+  // without going through a bound descriptor), self is smuggled in as
+  // args[0] instead. Detect that the same way CPPMethod::ProcessArgs does
+  // for the single-candidate fast path, and skip it here: it plays no part
+  // in overload *selection* (BestOverloadFunctionMatch synthesizes its own
+  // implicit-object argument from the candidate's declaring scope).
+  Py_ssize_t nArgs = cpyrt_PyArgs_GET_SIZE(args, nargsf);
+  Py_ssize_t argStart = 0;
+  if (!im_self && nArgs > 0 && !methods.empty()) {
+    PyObject* first = cpyrt_PyArgs_GET_ITEM(args, 0);
+    if (CPPInstance_Check(first)) {
+      CPPInstance* pyobj = (CPPInstance*)first;
+      interop::TCppScope_t oisa = pyobj->ObjectIsA();
+      interop::TCppMethod_t m0 = methods[0]->GetMethod();
+      interop::TCppScope_t candScope =
+          m0 ? interop::GetParentScope(interop::TCppScope_t(m0.data))
+             : interop::TCppScope_t{};
+      if (!candScope || candScope == interop::GetGlobalScope() || !oisa ||
+          oisa == candScope || interop::IsSubclass(oisa, candScope))
+        argStart = 1;
+    }
+  }
+  // __setitem__ candidates (CPPSetItem) are called as operator[](key) = value:
+  // the last positional argument is the assigned value, spliced off by
+  // CPPSetItem::ProcessArgs before the underlying operator[] call, so it must
+  // not be counted as part of the operator[] signature for overload
+  // selection either.
+  Py_ssize_t argEnd = (pymeth->fMethodInfo->fName == "__setitem__" &&
+                      nArgs > argStart)
+                         ? nArgs - 1
+                         : nArgs;
+  for (Py_ssize_t i = argStart; i < argEnd; ++i) {
+    PyObject* obj = cpyrt_PyArgs_GET_ITEM(args, i);
+    PyObject* typ = (PyObject*)Py_TYPE(obj);
+    if (!proto.empty())
+      proto += ", ";
+    if (!Utility::AddTypeName(proto, typ, obj, Utility::kNone))
+      proto += "__cppjit_internal::UnknownType";
+  }
+  if (kwds) {
+    Py_ssize_t nKwds = PyTuple_Check(kwds) ? PyTuple_GET_SIZE(kwds) : 0;
+    for (Py_ssize_t i = 0; i < nKwds; ++i) {
+      PyObject* obj = cpyrt_PyArgs_GET_ITEM(args, i + nArgs);
+      PyObject* typ = (PyObject*)Py_TYPE(obj);
+      if (!proto.empty())
+        proto += ", ";
+      if (!Utility::AddTypeName(proto, typ, obj, Utility::kNone))
+        proto += "__cppjit_internal::UnknownType";
+    }
   }
 
-  std::vector<Utility::PyError_t> errors;
-  std::vector<bool> implicit_possible(methods.size());
-  for (int stage = 0; stage < 2; ++stage) {
-    bool bHaveImplicit = false;
-    for (CPPOverload::Methods_t::size_type i = 0; i < nMethods; ++i) {
-      if (stage && !implicit_possible[i])
-        continue; // did not set implicit conversion, so don't try again
+  std::vector<interop::TCppMethod_t> ambiguous_candidates;
+  interop::TCppMethod_t meth = interop::BestOverloadFunctionMatch(
+      overloads, proto, ambiguous_candidates, /*parent_scope=*/nullptr,
+      is_operator);
 
-      PyObject* result = methods[i]->Call(im_self, args, nargsf, kwds, &ctxt);
-      if (result) {
-        // success: update the dispatch map for subsequent calls
-        if (!memoized_pc)
-          dispatchMap.push_back(std::make_pair(sighash, methods[i]));
-        else {
-          // debatable: apparently there are two methods that map onto the same
-          // sighash and preferring the latest may result in "ping pong."
-          for (auto& p : dispatchMap) {
-            if (p.first == sighash) {
-              p.second = methods[i];
-              break;
+  if (meth) {
+    for (auto pc : methods) {
+      if (pc->GetMethod() == meth) {
+        PyObject* result = pc->Call(im_self, args, nargsf, kwds, &ctxt);
+        if (result) {
+          // success: update the dispatch map for subsequent calls
+          if (!memoized_pc)
+            dispatchMap.push_back(std::make_pair(sighash, pc));
+          else {
+            // debatable: apparently there are two methods that map onto the
+            // same sighash and preferring the latest may result in "ping
+            // pong."
+            for (auto& p : dispatchMap) {
+              if (p.first == sighash) {
+                p.second = pc;
+                break;
+              }
             }
           }
+          return HandleReturn(pymeth, im_self, result);
         }
-
-        return HandleReturn(pymeth, im_self, result);
-      }
-
-      // else failure ..
-      if (stage != 0) {
-        PyErr_Clear(); // first stage errors should be the more informative
         ResetCallState(pymeth->fSelf, im_self);
-        continue;
+        return nullptr;
       }
-
-      // collect error message/trace (automatically clears exception, too)
-      if (!PyErr_Occurred()) {
-        // this should not happen; set an error to prevent core dump and report
-        PyObject* sig = methods[i]->GetPrototype();
-        PyErr_Format(PyExc_SystemError, "%s =>\n    %s",
-                     cpyrt_PyText_AsString(sig),
-                     (char*)"nullptr result without error in overload call");
-        Py_DECREF(sig);
-      }
-
-      // retrieve, store, and clear errors
-      bool callee_error = ctxt.fFlags & (CallContext::kPyException |
-                                         CallContext::kCppException);
-      ctxt.fFlags &= ~(CallContext::kPyException | CallContext::kCppException);
-      Utility::FetchError(errors, callee_error);
-
-      if (HaveImplicit(&ctxt)) {
-        bHaveImplicit = true;
-        implicit_possible[i] = true;
-        ctxt.fFlags &= ~CallContext::kHaveImplicit;
-      } else
-        implicit_possible[i] = false;
-      ResetCallState(pymeth->fSelf, im_self);
     }
-
-    // only move forward if implicit conversions are available
-    if (!bHaveImplicit)
-      break;
-
-    ctxt.fFlags |= CallContext::kAllowImplicit;
   }
 
-  // first summarize, then add details
-  PyObject* topmsg = cpyrt_PyText_FromFormat(
-      "none of the %d overloaded methods succeeded. Full details:",
-      (int)nMethods);
-  SetDetailedException(std::move(errors), topmsg /* steals */,
-                       PyExc_TypeError /* default error */);
-
-  // report failure
+  // report failure: overload resolution itself found no (unambiguous)
+  // viable candidate, rather than a candidate having been tried and failed
+  std::ostringstream overload_signatures;
+  if (ambiguous_candidates.empty()) {
+    for (auto m : overloads) {
+      if (!m)
+        continue;
+      overload_signatures
+          << "  " << interop::GetMethodReturnTypeAsString(m) << " "
+          << interop::GetScopedFinalName(interop::TCppScope_t(m.data))
+          << interop::GetMethodSignature(m, true) << "\n";
+    }
+    PyErr_Format(gOverloadResolutionException,
+                "Overload Resolution Failed.\nOverload set:\n%sDeduced "
+                "Argument Types: (%s)\n%s",
+                overload_signatures.str().c_str(), proto.c_str(),
+                is_static ? "Found static methods in the overload set. If "
+                            "you want to invoke the static overload, try "
+                            "calling the function using the class type "
+                            "instead of the instance.\n"
+                          : "");
+  } else {
+    for (auto m : ambiguous_candidates) {
+      overload_signatures
+          << "  " << interop::GetMethodReturnTypeAsString(m) << " "
+          << interop::GetScopedFinalName(interop::TCppScope_t(m.data))
+          << interop::GetMethodSignature(m, true) << "\n";
+    }
+    PyErr_Format(gOverloadAmbiguityException,
+                "Overload Resolution Failed. Call to \"%s\" is "
+                "ambiguous.\nAmbiguous set:\n%sDeduced Argument Types: "
+                "(%s)\n%s",
+                pymeth->fMethodInfo->fName.c_str(),
+                overload_signatures.str().c_str(), proto.c_str(),
+                is_static ? "Found static methods in the overload set. If "
+                            "you want to invoke the static overload, try "
+                            "calling the function using the class type "
+                            "instead of the instance.\n"
+                          : "");
+  }
+  ResetCallState(pymeth->fSelf, im_self);
   return nullptr;
 }
 
@@ -978,9 +1039,11 @@ PyTypeObject CPPOverload_Type = {
 
 //- public members -----------------------------------------------------------
 void cpyrt::CPPOverload::Set(const std::string& name,
+                             interop::TCppScope_t scope,
                              std::vector<PyCallable*>& methods) {
   // Fill in the data of a freshly created method proxy.
   fMethodInfo->fName = name;
+  fMethodInfo->fScope = scope;
   fMethodInfo->fMethods.swap(methods);
   fMethodInfo->fFlags &= ~CallContext::kIsSorted;
 

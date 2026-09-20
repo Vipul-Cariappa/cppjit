@@ -276,6 +276,8 @@ PyObject* gBusException = nullptr;
 PyObject* gSegvException = nullptr;
 PyObject* gIllException = nullptr;
 PyObject* gAbrtException = nullptr;
+PyObject* gOverloadResolutionException = nullptr;
+PyObject* gOverloadAmbiguityException = nullptr;
 std::unordered_set<interop::TCppScope_t> gPinnedTypes;
 std::ostringstream gCapturedError;
 std::streambuf* gOldErrorBuffer = nullptr;
@@ -1196,6 +1198,17 @@ extern "C" PyObject* PyInit_libcppjit() {
   gAbrtException =
       PyErr_NewException((char*)"cppjit.ll.AbortSignal", cppfatal, nullptr);
   PyModule_AddObject(gThisModule, (char*)"AbortSignal", gAbrtException);
+
+  // overload-resolution failures; subclass TypeError so existing
+  // `except TypeError` call sites keep working.
+  gOverloadResolutionException = PyErr_NewException(
+      (char*)"cppjit.OverloadResolutionException", PyExc_TypeError, nullptr);
+  PyModule_AddObject(gThisModule, (char*)"OverloadResolutionException",
+                     gOverloadResolutionException);
+  gOverloadAmbiguityException = PyErr_NewException(
+      (char*)"cppjit.OverloadAmbiguityException", PyExc_TypeError, nullptr);
+  PyModule_AddObject(gThisModule, (char*)"OverloadAmbiguityException",
+                     gOverloadAmbiguityException);
 
   // policy labels
   PyModule_AddObject(gThisModule, (char*)"kMemoryHeuristics",
