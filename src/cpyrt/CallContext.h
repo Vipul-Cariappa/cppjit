@@ -42,8 +42,6 @@ struct CallContext {
     kReleaseGIL = 0x000400,    // if method should release the GIL
     kSetLifeLine = 0x000800,   // if return value is part of 'this'
     kNeverLifeLine = 0x001000, // if the return value is never part of 'this'
-    kPyException = 0x002000,   // Python exception during method execution
-    kCppException = 0x004000,  // C++ exception during method execution
     kProtected = 0x008000,     // if method should return on signals
     kUseFFI = 0x010000,        // not implemented
     kIsPseudoFunc = 0x020000,  // internal, used for introspection

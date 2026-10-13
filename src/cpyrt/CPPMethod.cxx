@@ -116,15 +116,12 @@ inline PyObject* cpyrt::CPPMethod::ExecuteFast(void* self, ptrdiff_t offset,
     result = fExecutor->Execute(
         fMethod, interop::TCppObject_t((void*)((intptr_t)self + offset)), ctxt);
   } catch (PyException&) {
-    ctxt->fFlags |= CallContext::kPyException;
     result = nullptr; // error already set
   } catch (std::exception& e) {
     // attempt to set the exception to the actual type, to allow catching with
     // the Python C++ type
     static interop::TCppScope_t exc_type =
         interop::GetFullScope("std::exception");
-
-    ctxt->fFlags |= CallContext::kCppException;
 
     PyObject* pyexc_type = nullptr;
     PyObject* pyexc_obj = nullptr;
@@ -175,8 +172,6 @@ inline PyObject* cpyrt::CPPMethod::ExecuteFast(void* self, ptrdiff_t offset,
 
     result = nullptr;
   } catch (...) {
-    // don't set the kCppException flag here, as there is basically no useful
-    // extra information to be had and caller has to catch Exception either way
     PyErr_SetString(PyExc_Exception, "unhandled, unknown C++ exception");
     result = nullptr;
   }
@@ -866,7 +861,6 @@ PyObject* cpyrt::CPPMethod::Call(CPPInstance*& self, cpyrt_PyArgs_t args,
   // validity check that should not fail
   if (!object) {
     PyErr_SetString(PyExc_ReferenceError, "no C++ object available");
-    ctxt->fFlags |= CallContext::kCppException;
     return nullptr;
   }
 
