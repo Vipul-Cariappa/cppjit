@@ -57,7 +57,6 @@ public:
          interop::Reflex::FormatId_t = interop::Reflex::OPTIMAL) override;
 
   int GetMaxArgs() override;
-  PyObject* GetCoVarNames() override;
   PyObject* GetArgDefault(int iarg, bool silent = true) override;
   bool IsConst() override;
 

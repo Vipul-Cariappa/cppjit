@@ -69,9 +69,6 @@ public:
   }
 
   int GetMaxArgs() override { return 100; };
-  PyObject* GetCoVarNames() override { // TODO: pick these up from the callable
-    Py_RETURN_NONE;
-  }
   PyObject* GetArgDefault(int /* iarg */, bool /* silent */ = true) override {
     Py_RETURN_NONE; // TODO: pick these up from the callable
   }

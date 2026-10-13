@@ -446,30 +446,6 @@ int cpyrt::CPPMethod::GetMaxArgs() {
   return (int)interop::GetMethodNumArgs(fMethod);
 }
 
-//----------------------------------------------------------------------------
-PyObject* cpyrt::CPPMethod::GetCoVarNames() {
-  // Build a tuple of the argument types/names.
-  int co_argcount = (int)GetMaxArgs() /* +1 for self */;
-
-  // TODO: static methods need no 'self' (but is harmless otherwise)
-
-  PyObject* co_varnames = PyTuple_New(co_argcount + 1 /* self */);
-  PyTuple_SET_ITEM(co_varnames, 0, PyUnicode_FromString("self"));
-  for (int iarg = 0; iarg < co_argcount; ++iarg) {
-    std::string argrep = interop::GetMethodArgTypeAsString(fMethod, iarg);
-    const std::string& parname = interop::GetMethodArgName(fMethod, iarg);
-    if (!parname.empty()) {
-      argrep += " ";
-      argrep += parname;
-    }
-
-    PyObject* pyspec = PyUnicode_FromString(argrep.c_str());
-    PyTuple_SET_ITEM(co_varnames, iarg + 1, pyspec);
-  }
-
-  return co_varnames;
-}
-
 PyObject* cpyrt::CPPMethod::GetArgDefault(int iarg, bool silent) {
   // get and evaluate the default value (if any) of argument iarg of this method
   if (iarg >= (int)GetMaxArgs())
