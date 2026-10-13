@@ -448,8 +448,6 @@ static inline PyObject* CallMethodImp(TemplateProxy* pytmpl, PyObject*& pymeth,
   // dereferences the overloaded method after use.
 
   PyObject* result;
-  if (!impOK && CPPOverload_Check(pymeth))
-    ((CPPOverload*)pymeth)->fFlags |= CallContext::kNoImplicit;
   bool isNS =
       (((CPPScope*)pytmpl->fTI->fPyClass)->fFlags & CPPScope::kIsNamespace);
   if (isNS && pytmpl->fSelf && pytmpl->fSelf != Py_None) {

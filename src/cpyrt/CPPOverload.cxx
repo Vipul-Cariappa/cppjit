@@ -564,9 +564,6 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
       (pymeth->fFlags & (CallContext::kCallDirect | CallContext::kFromDescr));
   ctxt.fPyContext = (PyObject*)im_self; // no Py_INCREF as no ownership
 
-  // check implicit conversions status (may be disallowed to prevent recursion)
-  ctxt.fFlags |= (pymeth->fFlags & CallContext::kNoImplicit);
-
   // simple case
   if (nMethods == 1) {
     if (!NoImplicit(&ctxt))
