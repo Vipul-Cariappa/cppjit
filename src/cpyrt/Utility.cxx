@@ -953,8 +953,6 @@ static bool AddTypeName(std::vector<Cpp::TemplateArgInfo>& types, PyObject* tn,
           throw std::runtime_error(
               "This path is not yet implemented (AddTypeName) \n");
 
-          return true;
-
         } else
           PyErr_Clear();
       }

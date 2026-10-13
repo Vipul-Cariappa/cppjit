@@ -873,9 +873,6 @@ static PyObject* ll_array(cpyrt::LowLevelView* self, PyObject* args,
 
     return newarr;
   }
-
-  // never get here
-  return nullptr;
 }
 
 //---------------------------------------------------------------------------
