@@ -440,32 +440,6 @@ static inline void UpdateDispatchMap(TemplateProxy* pytmpl, bool use_targs,
     v.push_back(std::make_pair(sighash, pymeth));
 }
 
-static inline PyObject*
-SelectAndForward(TemplateProxy* pytmpl, CPPOverload* pymeth,
-                 cpyrt_PyArgs_t args, size_t nargsf, PyObject* kwds,
-                 bool implicitOkay, bool use_targs, uint64_t sighash,
-                 std::vector<Utility::PyError_t>& errors) {
-  // Forward a call to known overloads, if any.
-  if (pymeth->HasMethods()) {
-    PyObject* pycall = CPPOverload_Type.tp_descr_get(
-        (PyObject*)pymeth, pytmpl->fSelf, (PyObject*)&CPPOverload_Type);
-
-    if (!implicitOkay)
-      ((CPPOverload*)pycall)->fFlags |= CallContext::kNoImplicit;
-
-    // now call the method with the arguments (loops internally)
-    PyObject* result = cpyrt_tp_call(pycall, args, nargsf, kwds);
-    Py_DECREF(pycall);
-    if (result) {
-      UpdateDispatchMap(pytmpl, use_targs, sighash, pymeth);
-      TPPCALL_RETURN;
-    }
-    Utility::FetchError(errors);
-  }
-
-  return nullptr;
-}
-
 static inline PyObject* CallMethodImp(TemplateProxy* pytmpl, PyObject*& pymeth,
                                       cpyrt_PyArgs_t args, size_t nargsf,
                                       PyObject* kwds, bool impOK,
