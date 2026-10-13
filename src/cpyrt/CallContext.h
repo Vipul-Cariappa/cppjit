@@ -32,7 +32,6 @@ struct CallContext {
     kNone = 0x000000,
     kIsCreator = 0x000002,     // if method creates python-owned objects
     kIsConstructor = 0x000004, // if method is a C++ constructor
-    kHaveImplicit = 0x000008, // indicate that implicit converters are available
     kAllowImplicit = 0x000010, // indicate that implicit conversions are allowed
     kNoImplicit = 0x000020,    // disable implicit to prevent recursion
     kCallDirect = 0x000040,    // call wrapped method directly, no inheritance
@@ -105,12 +104,6 @@ inline bool IsCreator(uint64_t flags) {
 
 inline bool IsConstructor(uint64_t flags) {
   return flags & CallContext::kIsConstructor;
-}
-
-inline bool HaveImplicit(CallContext* ctxt) {
-  return ctxt ? (!(ctxt->fFlags & CallContext::kNoImplicit) &&
-                 (ctxt->fFlags & CallContext::kHaveImplicit))
-              : false;
 }
 
 inline bool AllowImplicit(CallContext* ctxt) {
