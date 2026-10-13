@@ -3106,16 +3106,8 @@ bool cpyrt::SmartPtrConverter::SetArg(PyObject* pyobject, Parameter& para,
                                       CallContext* ctxt) {
   char typeCode = fIsRef ? 'p' : 'V';
 
-  if (!CPPInstance_Check(pyobject)) {
-    // TODO: not sure how this is correct for pass-by-ref nor does it help with
-    // implicit conversions for pass-by-value
-    if (fIsRef && GetAddressSpecialCase(pyobject, para.fValue.fVoidp)) {
-      para.fTypeCode = typeCode; // allow special cases such as nullptr
-      return true;
-    }
-
+  if (!CPPInstance_Check(pyobject))
     return false;
-  }
 
   CPPInstance* pyobj = (CPPInstance*)pyobject;
   interop::TCppScope_t oisa = pyobj->ObjectIsA();
