@@ -1977,7 +1977,6 @@ bool cpyrt::CStringArrayConverter::SetArg(PyObject* pyobject, Parameter& para,
 
   } else if (PySequence_Check(pyobject) && !PyUnicode_Check(pyobject) &&
              !PyBytes_Check(pyobject)) {
-    // for (auto& p : fBuffer) free(p);
     fBuffer.clear();
 
     size_t len = (size_t)PySequence_Size(pyobject);

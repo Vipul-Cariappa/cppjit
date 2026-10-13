@@ -1411,7 +1411,6 @@ public:
     };
     gf["char*&"] = gf["const char*&"];
     gf["const signed char*"] = gf["const char*"];
-    // gf["signed char*"] =                gf["char*"];
     gf["signed char ptr"] =
         (ef_t) + [](cdims_t d) { return new SCharArrayExecutor{d}; };
     gf["wchar_t*"] = (ef_t) + [](cdims_t) {

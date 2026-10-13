@@ -72,18 +72,6 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
     (void)addedSelf;
   }
 
-  // adjust arguments for self if this is a rebound global function
-  // bool isNS = (((CPPScope*)fTI->fPyClass)->fFlags & CPPScope::kIsNamespace);
-  // if (!fTI->fIsConstructor && !isNS && cpyrt_PyArgs_GET_SIZE(args, nargsf) &&
-  // \
-    //         (!fSelf ||
-  //         (fSelf == Py_None &&
-  //         !interop::IsStaticTemplate(((CPPScope*)fTI->fPyClass)->fCppType,
-  //         fname)))) {
-  //     args   += 1;
-  //     nargsf -= 1;
-  // }
-
   Py_ssize_t argc = cpyrt_PyArgs_GET_SIZE(args, nargsf);
   if (argc != 0) {
     PyObject* tpArgs = PyTuple_New(skipSelf ? argc - 1 : argc);

@@ -882,8 +882,6 @@ static PyObject* AddSmartPtrType(PyObject*, PyObject* args) {
   if (!PyArg_ParseTuple(args, const_cast<char*>("s"), &type_name))
     return nullptr;
 
-  // interop::AddSmartPtrType(type_name);
-
   Py_RETURN_NONE;
 }
 

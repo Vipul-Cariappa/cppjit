@@ -325,10 +325,6 @@ bool cpyrt::Import(const std::string& mod_name) {
   Py_INCREF(mod);
   PyModule_AddObject(gThisModule, mod_name.c_str(), mod);
 
-  // force creation of the module as a namespace
-  // TODO: the following is broken (and should live in cppjit_interop.cxx)
-  //   TClass::GetClass(mod_name, true);
-
   PyObject* dct = PyModule_GetDict(mod);
 
   // create Cling classes for all new python classes
