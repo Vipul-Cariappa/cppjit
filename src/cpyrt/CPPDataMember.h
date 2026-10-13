@@ -42,10 +42,6 @@ template <typename T> inline bool CPPDataMember_Check(T* object) {
   return object && PyObject_TypeCheck(object, &CPPDataMember_Type);
 }
 
-template <typename T> inline bool CPPDataMember_CheckExact(T* object) {
-  return object && Py_TYPE(object) == &CPPDataMember_Type;
-}
-
 //- creation -----------------------------------------------------------------
 inline CPPDataMember* CPPDataMember_New(interop::TCppScope_t scope,
                                         interop::TCppScope_t var) {
