@@ -9,10 +9,6 @@ using namespace cppjit;
 // Standard
 #include <assert.h>
 
-// Memory regulation hooks
-cpyrt::MemHook_t cpyrt::MemoryRegulator::registerHook = nullptr;
-cpyrt::MemHook_t cpyrt::MemoryRegulator::unregisterHook = nullptr;
-
 //- public members -----------------------------------------------------------
 //-----------------------------------------------------------------------------
 bool cpyrt::MemoryRegulator::RegisterPyObject(CPPInstance* pyobj,
@@ -20,12 +16,6 @@ bool cpyrt::MemoryRegulator::RegisterPyObject(CPPInstance* pyobj,
   // start tracking <cppobj> proxied by <pyobj>
   if (!(pyobj && cppobj))
     return false;
-
-  if (registerHook) {
-    auto res = registerHook(cppobj, pyobj->ObjectIsA(false));
-    if (!res.second)
-      return res.first;
-  }
 
   CppToPyMap_t* cppobjs = ((CPPClass*)Py_TYPE(pyobj))->fImp.fCppObjects;
   if (!cppobjs)
@@ -55,12 +45,6 @@ bool cpyrt::MemoryRegulator::UnregisterPyObject(CPPInstance* pyobj,
       pyobj->IsSmart() ? pyobj->GetObjectRaw() : pyobj->GetObject();
   if (!cppobj)
     return false;
-
-  if (unregisterHook) {
-    auto res = unregisterHook(cppobj, ((CPPClass*)pyclass)->fCppType);
-    if (!res.second)
-      return res.first;
-  }
 
   CppToPyMap_t* cppobjs = ((CPPClass*)pyclass)->fImp.fCppObjects;
   if (!cppobjs)
@@ -94,17 +78,4 @@ PyObject* cpyrt::MemoryRegulator::RetrievePyObject(interop::TCppObject_t cppobj,
   }
 
   return nullptr;
-}
-
-//-----------------------------------------------------------------------------
-void cpyrt::MemoryRegulator::SetRegisterHook(MemHook_t h) {
-  // Set custom register hook; called when a regulated object is to be tracked
-  registerHook = h;
-}
-
-//-----------------------------------------------------------------------------
-void cpyrt::MemoryRegulator::SetUnregisterHook(MemHook_t h) {
-  // Set custom unregister hook; called when a regulated object is to be
-  // untracked
-  unregisterHook = h;
 }

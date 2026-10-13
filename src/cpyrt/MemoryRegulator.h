@@ -4,21 +4,11 @@
 #include "Python.h"
 #include "cppjit_interop.h"
 
-#include <functional>
-#include <utility>
-
 namespace cppjit::cpyrt {
 
 class CPPInstance;
 
-typedef std::function<std::pair<bool, bool>(interop::TCppObject_t,
-                                            interop::TCppScope_t)>
-    MemHook_t;
-
 class MemoryRegulator {
-private:
-  static MemHook_t registerHook, unregisterHook;
-
 public:
   // called when a new python proxy object is created
   static bool RegisterPyObject(CPPInstance* pyobj,
@@ -31,10 +21,6 @@ public:
   // new reference to python object matching cppobj, or 0 on failure
   static PyObject* RetrievePyObject(interop::TCppObject_t cppobj,
                                     PyObject* pyclass);
-
-  // set hooks for custom memory regulation
-  static void SetRegisterHook(MemHook_t h);
-  static void SetUnregisterHook(MemHook_t h);
 };
 
 } // namespace cppjit::cpyrt
