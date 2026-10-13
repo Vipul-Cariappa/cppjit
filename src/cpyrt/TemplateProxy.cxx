@@ -1,6 +1,5 @@
 // Bindings
 #include "cpyrt.h"
-#include "unicodeobject.h"
 
 using namespace cppjit;
 #include "CPPClassMethod.h"
