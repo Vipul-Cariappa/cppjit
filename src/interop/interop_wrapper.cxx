@@ -269,27 +269,12 @@ extern "C" int LoadCppInterOp() {
   return Loaded;
 }
 
-// local helpers -------------------------------------------------------------
-static inline char* cppstring_to_cstring(const std::string& cppstr) {
-  char* cstr = (char*)malloc(cppstr.size() + 1);
-  memcpy(cstr, cppstr.c_str(), cppstr.size() + 1);
-  return cstr;
-}
-
 // direct interpreter access -------------------------------------------------
 // Returns false on failure and true on success
 bool interop::Compile(const std::string& code, bool silent) {
   std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
   // Declare returns an enum which equals 0 on success
   return !Cpp::Declare(code.c_str(), false);
-}
-
-std::string interop::ToString(TCppScope_t klass, TCppObject_t obj) {
-  std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
-  if (klass && obj && !Cpp::IsNamespace(klass))
-    return Cpp::ObjToString(Cpp::GetQualifiedCompleteName(klass).c_str(),
-                            obj.data);
-  return "";
 }
 
 // // name to opaque C++ scope representation
@@ -401,21 +386,7 @@ bool interop::IsRValueReferenceType(TCppType_t type) {
   return Cpp::GetValueKind(type) == Cpp::ValueKind::RValue;
 }
 
-bool interop::IsLValueReferenceType(TCppType_t type) {
-  return Cpp::GetValueKind(type) == Cpp::ValueKind::LValue;
-}
-
 bool interop::IsClassType(TCppType_t type) { return Cpp::IsRecordType(type); }
-
-bool interop::IsIntegerType(TCppType_t type, bool* is_signed /*= nullptr*/) {
-  if (is_signed) {
-    Cpp::Signedness sign;
-    bool res = Cpp::IsIntegerType(type, &sign);
-    *is_signed = (sign == Cpp::Signedness::kSigned);
-    return res;
-  }
-  return Cpp::IsIntegerType(type, nullptr);
-}
 
 bool interop::IsPointerType(TCppType_t type) {
   return Cpp::IsPointerType(type);
@@ -667,11 +638,6 @@ interop::TCppType_t interop::GetType(const std::string& name,
   return nullptr;
 }
 
-interop::TCppType_t interop::GetComplexType(const std::string& name) {
-  std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
-  return Cpp::GetComplexType(Cpp::GetType(name));
-}
-
 std::string interop::ResolveEnum(TCppScope_t handle) {
   std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
   std::string type =
@@ -729,11 +695,6 @@ interop::TCppScope_t interop::GetScope(const std::string& name,
 
 interop::TCppScope_t interop::GetFullScope(const std::string& name) {
   return interop::GetScope(name);
-}
-
-interop::TCppScope_t interop::GetTypeScope(TCppScope_t var) {
-  std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
-  return Cpp::GetScopeFromType(Cpp::GetVariableType(var));
 }
 
 interop::TCppScope_t interop::GetNamed(const std::string& name,
@@ -844,8 +805,6 @@ bool interop::IsBuiltin(const std::string& type_name) {
   return false;
 }
 
-bool interop::IsBuiltin(TCppType_t type) { return Cpp::IsBuiltin(type); }
-
 bool interop::IsComplete(TCppScope_t scope) {
   std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
   return Cpp::IsComplete(scope);
@@ -853,11 +812,6 @@ bool interop::IsComplete(TCppScope_t scope) {
 
 // // memory management
 // ---------------------------------------------------------
-interop::TCppObject_t interop::Allocate(TCppScope_t scope) {
-  std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
-  return Cpp::Allocate(scope, /*count=*/1);
-}
-
 void interop::Deallocate(TCppScope_t scope, TCppObject_t instance) {
   std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
   Cpp::Deallocate(scope, instance, /*count=*/1);
@@ -987,21 +941,6 @@ void* interop::CallR(TCppMethod_t method, TCppObject_t self, size_t nargs,
   return nullptr;
 }
 
-char* interop::CallS(TCppMethod_t method, TCppObject_t self, size_t nargs,
-                     void* args, size_t* length) {
-  char* cstr = nullptr;
-  // TClassRef cr("std::string"); // TODO: Why is this required?
-  std::string* cppresult = (std::string*)malloc(sizeof(std::string));
-  if (WrapperCall(method, nargs, args, self.data, (void*)cppresult)) {
-    cstr = cppstring_to_cstring(*cppresult);
-    *length = cppresult->size();
-    cppresult->std::string::~basic_string();
-  } else
-    *length = 0;
-  free((void*)cppresult);
-  return cstr;
-}
-
 interop::TCppObject_t interop::CallConstructor(TCppMethod_t method,
                                                TCppScope_t /*klass*/,
                                                size_t nargs, void* args) {
@@ -1033,19 +972,6 @@ interop::TCppFuncAddr_t interop::GetFunctionAddress(TCppMethod_t method,
                                                     bool /*check_enabled*/) {
   std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
   return Cpp::GetFunctionAddress(method);
-}
-
-// handling of function argument buffer --------------------------------------
-void* interop::AllocateFunctionArgs(size_t nargs) {
-  return new Parameter[nargs];
-}
-
-void interop::DeallocateFunctionArgs(void* args) { delete[] (Parameter*)args; }
-
-size_t interop::GetFunctionArgSizeof() { return sizeof(Parameter); }
-
-size_t interop::GetFunctionArgTypeoffset() {
-  return offsetof(Parameter, fTypeCode);
 }
 
 // scope reflection information ----------------------------------------------
@@ -1134,37 +1060,6 @@ interop::TCppIndex_t interop::GetNumBases(TCppScope_t klass) {
   return Cpp::GetNumBases(klass);
 }
 
-////////////////////////////////////////////////////////////////////////////////
-/// \fn interop::TCppIndex_t interop::GetNumBasesLongestBranch(TCppScope_t
-/// klass) \brief Retrieve number of base classes in the longest branch of the
-///        inheritance tree of the input class.
-/// \param[in] klass The class to start the retrieval process from.
-///
-/// This is a helper function for interop::GetNumBasesLongestBranch.
-/// Given an inheritance tree, the function assigns weight 1 to each class that
-/// has at least one base. Starting from the input class, the function is
-/// called recursively on all the bases. For each base the return value is one
-/// (the weight of the base itself) plus the maximum value retrieved for their
-/// bases in turn. For example, given the following inheritance tree:
-///
-/// ~~~{.cpp}
-/// class A {}; class B: public A {};
-/// class X {}; class Y: public X {}; class Z: public Y {};
-/// class C: public B, Z {};
-/// ~~~
-///
-/// calling this function on an instance of `C` will return 3, the steps
-/// required to go from C to X.
-interop::TCppIndex_t interop::GetNumBasesLongestBranch(TCppScope_t klass) {
-  std::vector<size_t> num;
-  for (TCppIndex_t ibase = 0; ibase < GetNumBases(klass); ++ibase)
-    num.push_back(
-        GetNumBasesLongestBranch(interop::GetBaseScope(klass, ibase)));
-  if (num.empty())
-    return 0;
-  return *std::max_element(num.begin(), num.end()) + 1;
-}
-
 std::string interop::GetBaseName(TCppScope_t klass, TCppIndex_t ibase) {
   std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
   return Cpp::GetName(Cpp::GetBaseClass(klass, ibase));
@@ -1217,20 +1112,6 @@ bool interop::GetSmartPtrInfo(TCppScope_t klass, TCppScope_t* raw,
   if (raw)
     *raw = interop::GetScopeFromType(interop::GetMethodReturnType(ops[0]));
   return (!deref || *deref) && (!raw || *raw);
-}
-
-bool interop::GetSmartPtrInfo(const std::string& tname, TCppScope_t* raw,
-                              TCppMethod_t* deref) {
-  // TODO: We can directly accept scope instead of name
-  const std::string& rn = ResolveName(tname);
-  if (gSmartPtrTypes.find(rn.substr(0, rn.find("<"))) == gSmartPtrTypes.end())
-    return false;
-
-  if (!raw && !deref)
-    return true;
-
-  TCppScope_t scope = interop::GetScope(rn);
-  return GetSmartPtrInfo(scope, raw, deref);
 }
 
 // type offsets --------------------------------------------------------------
@@ -1424,10 +1305,6 @@ void interop::GetFnTypeSig(TCppType_t fn_type,
   Cpp::GetFnTypeSignature(fn_type, arg_types);
 }
 
-bool interop::IsSameType(TCppType_t typ1, TCppType_t typ2) {
-  return Cpp::IsSameType(typ1, typ2);
-}
-
 bool interop::IsFunctionType(TCppType_t typ) {
   typ = Cpp::IsReferenceType(typ) ? Cpp::GetNonReferenceType(typ) : typ;
   typ = Cpp::IsPointerType(typ) ? Cpp::GetPointeeType(typ) : typ;
@@ -1440,11 +1317,6 @@ bool interop::IsSimilarFnTypes(TCppType_t typ1, TCppType_t typ2) {
   typ1 = Cpp::IsPointerType(typ1) ? Cpp::GetPointeeType(typ1) : typ1;
   typ2 = Cpp::IsPointerType(typ2) ? Cpp::GetPointeeType(typ2) : typ2;
   return Cpp::IsSameType(typ1, typ2);
-}
-
-std::string interop::GetDoxygenComment(TCppScope_t scope, bool strip_markers) {
-  std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
-  return Cpp::GetDoxygenComment(scope, strip_markers);
 }
 
 bool interop::IsConstMethod(TCppMethod_t method) {
@@ -1460,26 +1332,6 @@ void interop::GetTemplatedMethods(TCppScope_t scope,
   Cpp::GetFunctionTemplatedDecls(scope, methods);
 }
 
-interop::TCppIndex_t
-interop::GetNumTemplatedMethods(TCppScope_t scope, bool /*accept_namespace*/) {
-  std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
-  std::vector<interop::TCppMethod_t> mc;
-  Cpp::GetFunctionTemplatedDecls(scope, mc);
-  return mc.size();
-}
-
-std::string interop::GetTemplatedMethodName(TCppScope_t scope,
-                                            TCppIndex_t imeth) {
-  std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
-  std::vector<interop::TCppMethod_t> mc;
-  Cpp::GetFunctionTemplatedDecls(scope, mc);
-
-  if (imeth < mc.size())
-    return Cpp::GetName(TCppScope_t(mc[imeth].data));
-
-  return "";
-}
-
 bool interop::ExistsMethodTemplate(TCppScope_t scope, const std::string& name) {
   std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
   return Cpp::ExistsFunctionTemplate(name, scope);
@@ -1487,19 +1339,6 @@ bool interop::ExistsMethodTemplate(TCppScope_t scope, const std::string& name) {
 
 bool interop::IsTemplatedMethod(TCppMethod_t method) {
   return Cpp::IsTemplatedFunction(method);
-}
-
-bool interop::IsStaticTemplate(TCppScope_t scope, const std::string& name) {
-  std::vector<TCppMethod_t> candidate_methods;
-  Cpp::GetClassTemplatedMethods(name, scope, candidate_methods);
-  bool is_static = true;
-  for (auto i : candidate_methods) {
-    if (!Cpp::IsStaticMethod(i)) {
-      is_static = false;
-      break;
-    }
-  }
-  return is_static;
 }
 
 bool interop::IsNonStaticMethod(interop::TCppMethod_t func) {
@@ -1986,16 +1825,8 @@ bool interop::IsProtectedMethod(TCppMethod_t method) {
   return Cpp::IsProtectedMethod(method);
 }
 
-bool interop::IsPrivateMethod(TCppMethod_t method) {
-  return Cpp::IsPrivateMethod(method);
-}
-
 bool interop::IsConstructor(TCppMethod_t method) {
   return Cpp::IsConstructor(method);
-}
-
-bool interop::IsDestructor(TCppMethod_t method) {
-  return Cpp::IsDestructor(method);
 }
 
 bool interop::IsStaticMethod(TCppMethod_t method) {
@@ -2104,10 +1935,6 @@ bool interop::IsProtectedData(TCppScope_t datamem) {
   return Cpp::IsProtectedVariable(datamem);
 }
 
-bool interop::IsPrivateData(TCppScope_t datamem) {
-  return Cpp::IsPrivateVariable(datamem);
-}
-
 bool interop::IsStaticDatamember(TCppScope_t var) {
   return Cpp::IsStaticVariable(interop::GetUnderlyingScope(var));
 }
@@ -2174,9 +2001,4 @@ interop::TCppScope_t interop::InstantiateTemplate(TCppScope_t tmpl,
   std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
   return Cpp::InstantiateTemplate(tmpl, args, args_size,
                                   /*instantiate_body=*/false);
-}
-
-void interop::DumpScope(TCppScope_t scope) {
-  std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
-  Cpp::DumpScope(scope);
 }

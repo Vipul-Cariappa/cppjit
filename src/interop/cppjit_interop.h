@@ -48,8 +48,6 @@ typedef void* TCppFuncAddr_t;
 // direct interpreter access -------------------------------------------------
 RPY_EXPORTED
 bool Compile(const std::string& code, bool silent = false);
-RPY_EXPORTED
-std::string ToString(TCppScope_t klass, TCppObject_t obj);
 
 // name to opaque C++ scope representation -----------------------------------
 RPY_EXPORTED
@@ -71,13 +69,9 @@ TCppType_t GetReferencedType(TCppType_t type, bool rvalue = false);
 RPY_EXPORTED
 std::string ResolveEnum(TCppScope_t enum_scope);
 RPY_EXPORTED
-bool IsLValueReferenceType(TCppType_t type);
-RPY_EXPORTED
 bool IsRValueReferenceType(TCppType_t type);
 RPY_EXPORTED
 bool IsClassType(TCppType_t type);
-RPY_EXPORTED
-bool IsIntegerType(TCppType_t type, bool* is_signed = nullptr);
 RPY_EXPORTED
 bool IsPointerType(TCppType_t type);
 RPY_EXPORTED
@@ -89,16 +83,12 @@ bool AppendTypesSlow(const std::string& name,
                      std::vector<Cpp::TemplateArgInfo>& types,
                      TCppScope_t parent = nullptr, bool append_unknown = false);
 RPY_EXPORTED
-TCppType_t GetComplexType(const std::string& element_type);
-RPY_EXPORTED
 TCppScope_t GetScope(const std::string& scope_name,
                      TCppScope_t parent_scope = TCppScope_t{});
 RPY_EXPORTED
 TCppScope_t GetUnderlyingScope(TCppScope_t scope);
 RPY_EXPORTED
 TCppScope_t GetFullScope(const std::string& scope_name);
-RPY_EXPORTED
-TCppScope_t GetTypeScope(TCppScope_t klass);
 RPY_EXPORTED
 TCppScope_t GetNamed(const std::string& scope_name,
                      TCppScope_t parent_scope = TCppScope_t{});
@@ -121,14 +111,9 @@ RPY_EXPORTED
 bool IsBuiltin(const std::string& type_name);
 
 RPY_EXPORTED
-bool IsBuiltin(TCppType_t type);
-
-RPY_EXPORTED
 bool IsComplete(TCppScope_t type);
 
 // memory management ---------------------------------------------------------
-RPY_EXPORTED
-TCppObject_t Allocate(TCppScope_t scope);
 RPY_EXPORTED
 void Deallocate(TCppScope_t scope, TCppObject_t instance);
 RPY_EXPORTED
@@ -164,9 +149,6 @@ PY_LONG_DOUBLE CallLD(TCppMethod_t method, TCppObject_t self, size_t nargs,
 RPY_EXPORTED
 void* CallR(TCppMethod_t method, TCppObject_t self, size_t nargs, void* args);
 RPY_EXPORTED
-char* CallS(TCppMethod_t method, TCppObject_t self, size_t nargs, void* args,
-            size_t* length);
-RPY_EXPORTED
 TCppObject_t CallConstructor(TCppMethod_t method, TCppScope_t klass,
                              size_t nargs, void* args);
 RPY_EXPORTED
@@ -178,16 +160,6 @@ TCppObject_t CallO(TCppMethod_t method, TCppObject_t self, size_t nargs,
 RPY_EXPORTED
 TCppFuncAddr_t GetFunctionAddress(TCppMethod_t method,
                                   bool check_enabled = true);
-
-// handling of function argument buffer --------------------------------------
-RPY_EXPORTED
-void* AllocateFunctionArgs(size_t nargs);
-RPY_EXPORTED
-void DeallocateFunctionArgs(void* args);
-RPY_EXPORTED
-size_t GetFunctionArgSizeof();
-RPY_EXPORTED
-size_t GetFunctionArgTypeoffset();
 
 // scope reflection information ----------------------------------------------
 RPY_EXPORTED
@@ -232,8 +204,6 @@ bool HasVirtualDestructor(TCppScope_t type);
 RPY_EXPORTED
 TCppIndex_t GetNumBases(TCppScope_t klass);
 RPY_EXPORTED
-TCppIndex_t GetNumBasesLongestBranch(TCppScope_t klass);
-RPY_EXPORTED
 std::string GetBaseName(TCppScope_t klass, TCppIndex_t ibase);
 RPY_EXPORTED
 TCppScope_t GetBaseScope(TCppScope_t klass, TCppIndex_t ibase);
@@ -241,8 +211,6 @@ RPY_EXPORTED
 bool IsSubclass(TCppScope_t derived, TCppScope_t base);
 RPY_EXPORTED
 bool IsSmartPtr(TCppScope_t klass);
-RPY_EXPORTED
-bool GetSmartPtrInfo(const std::string&, TCppScope_t* raw, TCppMethod_t* deref);
 RPY_EXPORTED
 bool GetSmartPtrInfo(TCppScope_t, TCppScope_t* raw, TCppMethod_t* deref);
 // calculate offsets between declared and actual type, up-cast: direction > 0;
@@ -294,11 +262,7 @@ TCppType_t GetFnTypeFromStdFn(TCppType_t fn_type);
 RPY_EXPORTED
 void GetFnTypeSig(TCppType_t fn_type, std::vector<TCppType_t>& arg_types);
 RPY_EXPORTED
-bool IsSameType(TCppType_t typ1, TCppType_t typ2);
-RPY_EXPORTED
 bool IsSimilarFnTypes(TCppType_t typ1, TCppType_t typ2);
-RPY_EXPORTED
-std::string GetDoxygenComment(TCppScope_t scope, bool strip_markers = true);
 RPY_EXPORTED
 bool IsConstMethod(TCppMethod_t);
 // Templated method/function reflection information
@@ -306,16 +270,9 @@ bool IsConstMethod(TCppMethod_t);
 RPY_EXPORTED
 void GetTemplatedMethods(TCppScope_t scope, std::vector<TCppMethod_t>& methods);
 RPY_EXPORTED
-TCppIndex_t GetNumTemplatedMethods(TCppScope_t scope,
-                                   bool accept_namespace = false);
-RPY_EXPORTED
-std::string GetTemplatedMethodName(TCppScope_t scope, TCppIndex_t imeth);
-RPY_EXPORTED
 bool ExistsMethodTemplate(TCppScope_t scope, const std::string& name);
 RPY_EXPORTED
 bool IsTemplatedMethod(TCppMethod_t method);
-RPY_EXPORTED
-bool IsStaticTemplate(TCppScope_t scope, const std::string& name);
 RPY_EXPORTED
 TCppMethod_t GetMethodTemplate(TCppScope_t scope, const std::string& name,
                                const std::string& proto,
@@ -348,11 +305,7 @@ bool IsPublicMethod(TCppMethod_t method);
 RPY_EXPORTED
 bool IsProtectedMethod(TCppMethod_t method);
 RPY_EXPORTED
-bool IsPrivateMethod(TCppMethod_t method);
-RPY_EXPORTED
 bool IsConstructor(TCppMethod_t method);
-RPY_EXPORTED
-bool IsDestructor(TCppMethod_t method);
 RPY_EXPORTED
 bool IsStaticMethod(TCppMethod_t method);
 RPY_EXPORTED
@@ -385,8 +338,6 @@ bool IsPublicData(TCppScope_t var);
 RPY_EXPORTED
 bool IsProtectedData(TCppScope_t var);
 RPY_EXPORTED
-bool IsPrivateData(TCppScope_t var);
-RPY_EXPORTED
 bool IsStaticDatamember(TCppScope_t var);
 RPY_EXPORTED
 bool IsConstVar(TCppScope_t var);
@@ -406,9 +357,6 @@ long long GetEnumDataValue(TCppScope_t scope);
 RPY_EXPORTED
 TCppScope_t InstantiateTemplate(TCppScope_t tmpl, Cpp::TemplateArgInfo* args,
                                 size_t args_size);
-
-RPY_EXPORTED
-void DumpScope(TCppScope_t scope);
 } // namespace cppjit::interop
 
 #endif // !CPPJIT_INTEROP_H
