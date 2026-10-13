@@ -11,7 +11,6 @@ using namespace cppjit;
 #include "Converters.h"
 #include "CustomPyTypes.h"
 #include "LowLevelViews.h"
-#include "MemoryRegulator.h"
 #include "ProxyWrappers.h"
 #include "PyStrings.h"
 #include "TemplateProxy.h"
@@ -1100,9 +1099,6 @@ extern "C" PyObject* PyInit_libcppjit() {
                      gOverloadAmbiguityException);
 
   // gbl namespace is injected in cppjit.py
-
-  // create the memory regulator
-  static MemoryRegulator s_memory_regulator;
 
   Py_INCREF(gThisModule);
   return gThisModule;

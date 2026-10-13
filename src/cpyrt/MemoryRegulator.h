@@ -20,12 +20,6 @@ private:
   static MemHook_t registerHook, unregisterHook;
 
 public:
-  MemoryRegulator();
-
-  // callback from C++-side frameworks
-  static bool RecursiveRemove(interop::TCppObject_t cppobj,
-                              interop::TCppScope_t klass);
-
   // called when a new python proxy object is created
   static bool RegisterPyObject(CPPInstance* pyobj,
                                interop::TCppObject_t cppobj);
