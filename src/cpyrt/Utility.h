@@ -37,6 +37,7 @@ PyCallable* FindBinaryOperator(
 
 // helper for template classes and methods
 enum ArgPreference { kNone, kPointer, kReference, kValue };
+std::string GetPyCallableAnnotation(PyObject* pyobj);
 std::string ConstructTemplateArgs(PyObject* pyname, PyObject* tpArgs,
                                   PyObject* args = nullptr,
                                   ArgPreference = kNone, int argoff = 0,

@@ -3,6 +3,7 @@
 
 // Bindings
 #include "PyCallable.h"
+#include "Utility.h"
 
 // Standard
 #include <map>
@@ -30,6 +31,16 @@ inline uint64_t HashSignature(cpyrt_PyArgs_t args, size_t nargsf) {
 #else
     hash += (uint64_t)(Py_REFCNT(pyobj) == 1 ? 1 : 0);
 #endif
+    if (PyCallable_Check(pyobj)) {
+      // Python functions are hashed based on the function annotation if
+      // available, otherwise the object itself.
+      static std::hash<std::string> hash_string;
+      std::string sig = Utility::GetPyCallableAnnotation(pyobj);
+      if (!sig.empty())
+        hash += hash_string(sig);
+      else
+        hash += (uint64_t)pyobj;
+    }
     hash += (hash << 10);
     hash ^= (hash >> 6);
   }
