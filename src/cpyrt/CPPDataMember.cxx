@@ -359,8 +359,10 @@ void cpyrt::CPPDataMember::Set(interop::TCppScope_t scope,
     type = interop::GetDatamemberType(fScope);
     fFullType = interop::GetTypeAsString(type);
 
-    // Get the integer type if it's an enum
-    if (interop::IsEnumType(type))
+    // Keep the enum type: its converter stores through the underlying integer
+    // type, but returns instances of the enum, which select the overloads
+    // taking the enum when passed on (std::byte is converted as raw memory)
+    if (interop::IsEnumType(type) && fFullType == "std::byte")
       type = interop::ResolveType(type);
 
     if (interop::IsConstVar(fScope))
