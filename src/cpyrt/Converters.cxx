@@ -2500,7 +2500,16 @@ bool cpyrt::InstanceMoveConverter::SetArg(PyObject* pyobject, Parameter& para,
   // convert <pyobject> to C++ instance&&, set arg for call
   CPPInstance* pyobj =
       GetCppInstance(pyobject, fClass, true /* accept_rvalue */);
-  if (!pyobj || (pyobj->fFlags & CPPInstance::kIsLValue)) {
+  // An object of a class other than fClass (or one derived from it) binds
+  // through a temporary of fClass converted from it, as in C++ (e.g.
+  // `Variant&&` given an `Axis`, with `Variant(const Axis&)`). Smart pointer
+  // proxies stand for their pointee, so they go through the checks below.
+  bool other_class = false;
+  if (pyobj && !pyobj->IsSmart()) {
+    interop::TCppScope_t cls = pyobj->ObjectIsA();
+    other_class = !(cls && interop::IsSubclass(cls, fClass));
+  }
+  if (!pyobj || (pyobj->fFlags & CPPInstance::kIsLValue) || other_class) {
     // implicit conversion is fine as the temporary by definition is moveable
     return (bool)ConvertImplicit(fClass, pyobject, para, ctxt);
   }
