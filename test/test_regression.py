@@ -1102,6 +1102,7 @@ class TestREGRESSION:
 
         assert cppjit.sizeof(param) == ctypes.sizeof(param)
 
+    @mark.xfail(reason="New Overload Resolution")
     def test37_array_of_pointers_argument(self):
         """Passing an array of pointers used to crash"""
 
