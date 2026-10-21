@@ -25,7 +25,9 @@ dumps="$(mktemp -d)"
 trap 'rm -rf "${dumps}"' EXIT
 
 cd "${here}"
-make cpp/callsDict.so
+# always: make cannot tell that a library built without CPPFLAGS (say, by a
+# plain pytest run) lacks the markers
+make -B cpp/callsDict.so
 # Counts depend on memory layout (hash tables keyed by address), so run with
 # ASLR off and a fixed environment: its size moves the stack. A fixed hash
 # seed keeps dict and set layouts the same too.
