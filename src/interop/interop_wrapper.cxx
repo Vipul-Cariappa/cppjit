@@ -1951,34 +1951,34 @@ interop::TCppMethod_t BestOverloadFunctionMatch(
 } // namespace
 
 namespace {
-// Split the name of a (templated) method set into the name proper and its
-// explicit template arguments, if any, and collect the candidates of that name
-// in scope.
+// Split \c name into the name proper and its explicit template arguments (empty
+// if there are none), e.g. "f<int, double>" into "f" and "int, double".
+std::pair<std::string, std::string> SplitTemplateName(const std::string& name) {
+  size_t start = name.find('<');
+  if (name.find("operator<") == 0 || start == std::string::npos)
+    return {name, ""};
+  size_t end = name.rfind('>');
+  return {name.substr(0, start), name.substr(start + 1, end - start - 1)};
+}
+
+// Find templated methods of \c name in \c scope.
+// If \c include_non_templated is true,
+// then non-templated overloads are also included.
 std::vector<interop::TCppMethod_t>
 GetMethodCandidates(interop::TCppScope_t scope, const std::string& name,
-                    std::string& explicit_params, bool include_non_templated) {
-  std::string pureName;
-  if ((name.find("operator<") != 0) && (name.find('<') != std::string::npos)) {
-    pureName = name.substr(0, name.find('<'));
-    size_t start = name.find('<');
-    size_t end = name.rfind('>');
-    explicit_params = name.substr(start + 1, end - start - 1);
-  } else {
-    pureName = name;
-  }
-
+                    bool include_non_templated) {
   std::lock_guard<std::recursive_mutex> Lock(InterOpMutex);
 
   std::vector<interop::TCppMethod_t> candidates;
-  Cpp::GetClassTemplatedMethods(pureName, scope, candidates);
+  Cpp::GetClassTemplatedMethods(name, scope, candidates);
   if (include_non_templated) {
-    auto fns = Cpp::GetFunctionsUsingName(scope, pureName);
+    auto fns = Cpp::GetFunctionsUsingName(scope, name);
     for (auto i : fns)
       candidates.push_back(i);
   }
   if (candidates.empty() && name.find("operator") == 0) {
     // try operators
-    interop::GetClassOperators(scope, pureName, candidates);
+    interop::GetClassOperators(scope, name, candidates);
   }
   return candidates;
 }
@@ -2010,12 +2010,9 @@ ResolveMethodTemplate(interop::TCppScope_t scope,
     if (!interop::IsDeletedMethod(fn))
       candidate_methods.push_back(fn);
 
-  interop::TCppMethod_t cppmeth = nullptr;
-  {
-    cppmeth = ::BestOverloadFunctionMatch(
-        candidate_methods, arg_types, kw_names, templ_params,
-        ambiguous_candidates, scope, /*is_operator=*/false);
-  }
+  interop::TCppMethod_t cppmeth = ::BestOverloadFunctionMatch(
+      candidate_methods, arg_types, kw_names, templ_params,
+      ambiguous_candidates, scope, /*is_operator=*/false);
   if (cppmeth)
     return cppmeth;
 
@@ -2035,9 +2032,9 @@ interop::TCppMethod_t interop::GetMethodTemplate(
     TCppScope_t scope, const std::string& name, const std::string& proto,
     std::vector<interop::TCppMethod_t>& ambiguous_candidates,
     bool include_non_templated, const std::vector<std::string>& kw_names) {
-  std::string explicit_params;
+  auto [pure_name, explicit_params] = SplitTemplateName(name);
   std::vector<interop::TCppMethod_t> candidates =
-      GetMethodCandidates(scope, name, explicit_params, include_non_templated);
+      GetMethodCandidates(scope, pure_name, include_non_templated);
   return ResolveMethodTemplate(scope, candidates, proto, explicit_params,
                                ambiguous_candidates, kw_names);
 }
@@ -2046,9 +2043,9 @@ interop::TCppMethod_t interop::GetMethodBySignature(
     TCppScope_t scope, const std::string& name, const std::string& sig,
     std::vector<interop::TCppMethod_t>& ambiguous_candidates,
     bool include_non_templated) {
-  std::string explicit_params;
+  auto [pure_name, explicit_params] = SplitTemplateName(name);
   std::vector<interop::TCppMethod_t> candidates =
-      GetMethodCandidates(scope, name, explicit_params, include_non_templated);
+      GetMethodCandidates(scope, pure_name, include_non_templated);
 
   // The signature lists the parameters only. Non-static methods are called on
   // an object, which is the first argument of the overload resolution, while
