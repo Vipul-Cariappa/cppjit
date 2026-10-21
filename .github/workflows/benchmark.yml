@@ -1,0 +1,267 @@
+name: Benchmark
+
+# Times calls from Python into C++ (benchmarks/test_calls.py).
+#   - pull_request: builds the PR (merged into main) and main on the same
+#     runner, benchmarks both, comments the comparison on the PR and fails
+#     when a benchmark is more than THRESHOLD percent slower than main.
+#   - push to main: publishes the results to the charts on gh-pages.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.event.pull_request.number || github.ref }}
+  # PR-only: let every push to main reach the charts.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # percent; a benchmark slower than main by more fails the PR
+  THRESHOLD: '5'
+  # alternating base/head runs of the whole suite; each benchmark keeps the
+  # fastest round over all of them
+  REPEATS: '2'
+  # extra alternating runs of only the benchmarks that came out slower, to
+  # tell a regression from a noisy runner
+  CONFIRM_REPEATS: '3'
+
+jobs:
+  benchmark:
+    name: benchmark/ubuntu-24.04/llvm22/py3.14
+    runs-on: ubuntu-24.04
+    steps:
+      # On a PR this is the merge commit: the PR as it would land on main.
+      - name: Checkout head
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout main
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          path: base
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++
+
+      - uses: compiler-research/ci-workflows/actions/setup-llvm@main
+        with:
+          version: '22'
+          os: ubuntu-24.04
+
+      # one virtual environment per build, outside the checkout
+      - name: Build
+        env:
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          export CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)"
+          sides=(head)
+          [[ "${IS_PR}" == "true" ]] && sides+=(base)
+          for side in "${sides[@]}"; do
+            src="${GITHUB_WORKSPACE}"
+            [[ "${side}" == "base" ]] && src="${GITHUB_WORKSPACE}/base"
+            echo "::group::Build ${side}"
+            python -m venv "${RUNNER_TEMP}/venv-${side}"
+            "${RUNNER_TEMP}/venv-${side}/bin/pip" install pytest pytest-benchmark
+            "${RUNNER_TEMP}/venv-${side}/bin/pip" install "${src}" \
+              --config-settings=cmake.define.LLVM_DIR="${LLVM_DIR}"
+            echo "::endgroup::"
+          done
+
+      # Both builds run head's benchmarks, alternating so that a slow spell of
+      # the runner hits both. A failing case fails the job only for head: the
+      # PR may add cases that main cannot run.
+      - name: Run benchmarks
+        env:
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+          CPPINTEROP_EXTRA_INTERPRETER_ARGS: '-std=c++20'
+        run: |
+          set -uo pipefail
+          lscpu | grep -E 'Model name|^CPU\(s\)' || true
+          out="${RUNNER_TEMP}/bench"
+          mkdir -p "${out}"
+          cd benchmarks
+          make || { echo "::error::building the benchmark library failed"; exit 1; }
+          RETCODE=0
+          run() {  # side, json, [node ids]
+            local side="$1" json="$2"
+            shift 2
+            echo "::group::${side} -> $(basename "${json}")"
+            "${RUNNER_TEMP}/venv-${side}/bin/python" -m pytest -p no:cacheprovider \
+              -q --benchmark-json="${json}" "${@:-test_calls.py}"
+            local rc=$?
+            echo "::endgroup::"
+            if [[ ${rc} -ne 0 ]]; then
+              if [[ "${side}" == "head" ]]; then
+                echo "::error::benchmarks failed on head"
+                RETCODE=${rc}
+              else
+                echo "::warning::benchmarks failed on main"
+              fi
+            fi
+          }
+          for i in $(seq "${REPEATS}"); do
+            [[ "${IS_PR}" == "true" ]] && run base "${out}/base-${i}.json"
+            run head "${out}/head-${i}.json"
+          done
+          exit "${RETCODE}"
+
+      - name: Compare with main
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          CHARTS_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/benchmarks/
+          CPPINTEROP_EXTRA_INTERPRETER_ARGS: '-std=c++20'
+        run: |
+          set -uo pipefail
+          out="${RUNNER_TEMP}/bench"
+          base_sha="$(git -C base rev-parse HEAD)"
+          compare() {
+            python benchmarks/report.py compare \
+              --base "${out}"/base-*.json --head "${out}"/head-*.json \
+              --threshold "${THRESHOLD}" \
+              --base-name "${BASE_REF}" --head-name "#${PR_NUMBER}" \
+              --base-sha "${base_sha}" --head-sha "${HEAD_SHA}" \
+              --repo-url "${REPO_URL}" --charts-url "${CHARTS_URL}" \
+              --markdown "${out}/comment.md" --slower "${out}/slower.txt"
+          }
+          compare
+          mapfile -t slower < "${out}/slower.txt"
+          if [[ ${#slower[@]} -gt 0 ]]; then
+            echo "Re-running ${#slower[@]} slower benchmark(s) to confirm"
+            cd benchmarks
+            for i in $(seq "${CONFIRM_REPEATS}"); do
+              for side in base head; do
+                echo "::group::confirm ${side} ${i}"
+                "${RUNNER_TEMP}/venv-${side}/bin/python" -m pytest -p no:cacheprovider \
+                  -q --benchmark-json="${out}/${side}-confirm-${i}.json" "${slower[@]}"
+                echo "::endgroup::"
+              done
+            done
+            cd ..
+          fi
+          compare
+          RETCODE=$?
+          cat "${out}/comment.md" >> "${GITHUB_STEP_SUMMARY}"
+          exit "${RETCODE}"
+
+      - name: Export for the charts
+        if: ${{ github.event_name != 'pull_request' }}
+        run: |
+          out="${RUNNER_TEMP}/bench"
+          python benchmarks/report.py export "${out}"/head-*.json \
+            --first-call "${out}/first_call.json" \
+            --successive-call "${out}/successive_call.json"
+
+      - name: Upload results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-results
+          path: ${{ runner.temp }}/bench/
+          if-no-files-found: warn
+
+  report:
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    needs: benchmark
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: benchmark-results
+        continue-on-error: true
+
+      - uses: actions/github-script@v9
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- cppjit-benchmark -->';
+
+            const body = fs.existsSync('comment.md')
+              ? fs.readFileSync('comment.md', 'utf8')
+              : [marker, '## Benchmark Report',
+                 `:warning: The benchmarks did not run to completion, see the [workflow run](${process.env.RUN_URL}).`].join('\n');
+
+            // PR comment needs pull-requests:write, downgraded to read-only on
+            // fork PRs — don't fail the job when the write errors out.
+            try {
+              const { data: comments } = await github.rest.issues.listComments({
+                ...context.repo, issue_number: context.issue.number, per_page: 100,
+              });
+              const existing = comments.find(c => c.body.startsWith(marker));
+              if (existing) {
+                await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+              } else {
+                await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+              }
+            } catch (e) {
+              core.warning(`Could not post PR comment (likely a fork PR with a read-only token): ${e.message}`);
+            }
+
+  # Separate from the job that runs the code, which keeps a read-only token.
+  publish:
+    if: ${{ github.event_name == 'push' }}
+    needs: benchmark
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # github-action-benchmark commits to gh-pages from the workspace's clone
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: benchmark-results
+          path: ${{ runner.temp }}/bench
+
+      - name: Publish first-call results
+        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
+        with:
+          name: First call
+          tool: customSmallerIsBetter
+          output-file-path: ${{ runner.temp }}/bench/first_call.json
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: benchmarks
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          comment-on-alert: false
+
+      - name: Publish successive-call results
+        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
+        with:
+          name: Successive calls
+          tool: customSmallerIsBetter
+          output-file-path: ${{ runner.temp }}/bench/successive_call.json
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: benchmarks
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          comment-on-alert: false
