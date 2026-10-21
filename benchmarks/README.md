@@ -34,3 +34,17 @@ they are not on the default include path). To make counts repeatable it
 runs Python with ASLR off and a fixed environment. In docker, turning ASLR
 off needs `--security-opt seccomp=unconfined`.
 
+## CI
+
+`.github/workflows/benchmark.yml` counts on Linux x86_64 with Release builds.
+
+- A push to `main` publishes its counts to the `gh-pages` branch: charts of
+  every benchmark over time (with
+  [github-action-benchmark](https://github.com/benchmark-action/github-action-benchmark),
+  under `/benchmarks/`) and `benchmarks/baseline.json`.
+- A pull request counts only itself and compares against that baseline.
+  `main` is counted again on the same runner when the baseline is missing,
+  was counted with another toolchain (the `fingerprint`), or shows a
+  regression, which this confirms. The job fails when a benchmark runs more
+  than 5% more instructions than `main`, and the comparison is posted as a
+  PR comment.
