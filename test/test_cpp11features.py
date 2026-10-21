@@ -723,3 +723,33 @@ class TestCPP11FEATURES:
             assert p.tget("x", 1.0) == 4
             assert ns.Obj.get(p, 1) == 1
             assert ns.Obj.tget(p, "x", 1.0) == 4
+
+    def test23_smart_ptr_argument_is_not_its_pointee(self):
+        """A smart pointer argument doesn't bind to a reference to its pointee"""
+
+        import cppjit
+
+        cppjit.cppdef("""\
+        namespace SmartPtrArgs {
+          struct Entry {};
+          struct Other {};
+          struct Writer {
+            int Fill() { return 0; }
+            int Fill(Entry&) { return 1; }
+            int Fill(Other&) { return 2; }
+            int Fill(std::shared_ptr<Other>&) { return 3; }
+          };
+          std::unique_ptr<Entry> make_entry() { return std::make_unique<Entry>(); }
+          std::shared_ptr<Other> make_other() { return std::make_shared<Other>(); }
+        }""")
+
+        ns = cppjit.gbl.SmartPtrArgs
+        w = ns.Writer()
+        entry, other = ns.make_entry(), ns.make_other()
+        # as in C++, a smart pointer doesn't convert to a reference to its pointee
+        with raises(cppjit.OverloadResolutionException):
+            w.Fill(entry)
+        assert w.Fill(other) == 3
+        # pass the pointee explicitly instead
+        assert w.Fill(entry.__smartptr__().get()) == 1
+        assert w.Fill(other.__smartptr__().get()) == 2
