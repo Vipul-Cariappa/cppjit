@@ -181,8 +181,8 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
   interop::TCppScope_t scope = ((CPPClass*)fTI->fPyClass)->fCppType;
   std::vector<interop::TCppMethod_t> ambiguous_candidates;
   auto resolve = [&](const std::string& sig) {
-    // the keyword arguments are matched to the parameters by name, after the
-    // positional ones; not done with explicit template arguments
+    // Keyword arguments are matched to the parameters by name, after the
+    // positional ones. This is not done with explicit template arguments.
     if (kwnames && PyTuple_GET_SIZE(kwnames) &&
         fname.find('<') == std::string::npos) {
       std::vector<interop::TCppMethod_t> candidates, templated;
@@ -190,7 +190,7 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
         candidates = interop::GetMethodsFromName(scope, fname);
       interop::GetTemplatedMethods(scope, templated);
       for (auto fn : templated)
-        if (interop::GetName(interop::TCppScope_t(fn.data)) == fname)
+        if (interop::GetName(fn.data) == fname)
           candidates.push_back(fn);
 
       Py_ssize_t nargs = cpyrt_PyArgs_GET_SIZE(args, nargsf);
@@ -224,7 +224,7 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
     // overloads can add already existing overloads to the set of methods.
 
     std::string resname =
-        interop::GetFullName(interop::TCppScope_t(cppmeth.data));
+        interop::GetFullName(cppmeth.data);
 
     // An initializer_list is preferred for the argument types, but should not
     // leak into the argument types. If it did, replace with vector and lookup
