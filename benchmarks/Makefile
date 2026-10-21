@@ -12,7 +12,8 @@ dicts = $(addprefix cpp/,$(addsuffix Dict$(soext),$(dictnames)))
 
 all : $(dicts)
 
-cppflags= -std=c++17 -O2 -fPIC
+# CPPFLAGS can point at the valgrind headers, for counting instructions
+cppflags= -std=c++17 -O2 -fPIC $(CPPFLAGS)
 
 PLATFORM := $(shell uname -s)
 ifeq ($(PLATFORM),Darwin)
