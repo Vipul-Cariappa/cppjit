@@ -61,7 +61,8 @@ void TemplateProxy::AdoptMethod(PyCallable* pc) {
 PyObject* TemplateProxy::Instantiate(const std::string& fname,
                                      cpyrt_PyArgs_t args, size_t nargsf,
                                      Utility::ArgPreference pref, int* pcnt,
-                                     bool include_non_templated) {
+                                     bool include_non_templated,
+                                     PyObject* kwnames) {
   // Instantiate (and cache) templated methods, return method if any
   std::string proto = "";
   bool skipSelf = fTI->fIsConstructor && (!fSelf || fSelf == Py_None);
@@ -179,8 +180,35 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
   // the following causes instantiation as necessary
   interop::TCppScope_t scope = ((CPPClass*)fTI->fPyClass)->fCppType;
   std::vector<interop::TCppMethod_t> ambiguous_candidates;
-  interop::TCppMethod_t cppmeth = interop::GetMethodTemplate(
-      scope, fname, proto, ambiguous_candidates, include_non_templated);
+  auto resolve = [&](const std::string& sig) {
+    // the keyword arguments are matched to the parameters by name, after the
+    // positional ones; not done with explicit template arguments
+    if (kwnames && PyTuple_GET_SIZE(kwnames) &&
+        fname.find('<') == std::string::npos) {
+      std::vector<interop::TCppMethod_t> candidates, templated;
+      if (include_non_templated)
+        candidates = interop::GetMethodsFromName(scope, fname);
+      interop::GetTemplatedMethods(scope, templated);
+      for (auto fn : templated)
+        if (interop::GetName(interop::TCppScope_t(fn.data)) == fname)
+          candidates.push_back(fn);
+
+      Py_ssize_t nargs = cpyrt_PyArgs_GET_SIZE(args, nargsf);
+      std::vector<std::string> kw_types(PyTuple_GET_SIZE(kwnames));
+      for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(kwnames); i++) {
+        PyObject* obj = cpyrt_PyArgs_GET_ITEM(args, nargs + i);
+        if (!Utility::AddTypeName(kw_types[i], (PyObject*)Py_TYPE(obj), obj,
+                                  Utility::kNone))
+          kw_types[i] = "__cppjit_internal::UnknownType";
+      }
+      if (auto meth = Utility::BestKeywordsMatch(
+              candidates, sig, skipSelf ? nargs - 1 : nargs, kwnames, kw_types))
+        return meth;
+    }
+    return interop::GetMethodTemplate(scope, fname, sig, ambiguous_candidates,
+                                      include_non_templated);
+  };
+  interop::TCppMethod_t cppmeth = resolve(proto);
   if (cppmeth) { // overload stops here
     // A successful instantiation needs to be cached to pre-empt future
     // instantiations. There are two names involved, the original asked (which
@@ -208,8 +236,7 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
         pos = proto.find("initializer_list", pos + 6);
       }
 
-      interop::TCppMethod_t m2 = interop::GetMethodTemplate(
-          scope, fname, proto, ambiguous_candidates, include_non_templated);
+      interop::TCppMethod_t m2 = resolve(proto);
       if (m2 && m2 != cppmeth) {
         // replace if the new method with vector was found; otherwise just
         // continue with the previously found method with initializer_list.
@@ -568,8 +595,8 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
       PyErr_Clear();
 
     // not cached or failed call; try instantiation
-    pymeth = pytmpl->Instantiate(PyUnicode_AsUTF8(pyfullname), args,
-                                 nargsf, Utility::kNone, nullptr, false);
+    pymeth = pytmpl->Instantiate(PyUnicode_AsUTF8(pyfullname), args, nargsf,
+                                 Utility::kNone, nullptr, false, kwds);
     if (pymeth) {
       // attempt actual call; same as above, allow implicit conversion of
       // arguments
@@ -597,7 +624,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
   // case 2: create a template instantiation
   int pcnt = 0; // FIXME: this is unused and can be removed
   pymeth = pytmpl->Instantiate(pytmpl->fTI->fCppName, args, nargsf,
-                               Utility::kReference, &pcnt, true);
+                               Utility::kReference, &pcnt, true, kwds);
   if (pymeth) {
     // attempt actual call; even if argument based, allow implicit conversions,
     // for example for non-template arguments

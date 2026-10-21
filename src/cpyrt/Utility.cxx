@@ -1020,6 +1020,86 @@ bool cpyrt::Utility::AddTypeName(std::string& tmpl_name, PyObject* tn,
   return false;
 }
 
+//----------------------------------------------------------------------------
+interop::TCppMethod_t cpyrt::Utility::BestKeywordsMatch(
+    const std::vector<interop::TCppMethod_t>& candidates,
+    const std::string& proto, size_t npos, PyObject* kwnames,
+    const std::vector<std::string>& kw_types, bool is_operator) {
+  // As in the call itself (CPPMethod::ProcessKwds), the place of the name of a
+  // keyword argument in the signature is the parameter index, so each
+  // candidate gets its own prototype, in which the skipped (defaulted)
+  // parameters take their own type. Candidates that lack a name, would get an
+  // argument twice, or would skip a required parameter (or one of a dependent
+  // type) are not viable. The candidates with the same prototype are resolved
+  // together; the best one that skips the fewest parameters wins.
+  struct Group {
+    std::string fProto;
+    size_t fSkipped;
+    std::vector<interop::TCppMethod_t> fCandidates;
+  };
+  std::vector<Group> groups;
+  for (auto fn : candidates) {
+    const size_t nparams = interop::GetMethodNumArgs(fn);
+    if (npos > nparams)
+      continue;
+
+    // kwnames runs parallel to kw_types
+    std::vector<const std::string*> types(nparams, nullptr);
+    size_t nargs = npos;
+    bool viable = true;
+    for (Py_ssize_t k = 0; viable && k < PyTuple_GET_SIZE(kwnames); ++k) {
+      const char* name = PyUnicode_AsUTF8(PyTuple_GET_ITEM(kwnames, k));
+      size_t p = npos;
+      while (p < nparams && interop::GetMethodArgName(fn, p) != name)
+        ++p;
+      viable = p < nparams && !types[p];
+      if (viable) {
+        types[p] = &kw_types[k];
+        nargs = std::max(nargs, p + 1);
+      }
+    }
+
+    Group group{proto, 0, {fn}};
+    for (size_t p = npos; viable && p < nargs; ++p) {
+      std::string type;
+      if (types[p])
+        type = *types[p];
+      else {
+        type = interop::GetMethodArgTypeAsString(fn, p);
+        viable = p >= interop::GetMethodReqArgs(fn) &&
+                 (!interop::IsTemplatedMethod(fn) || interop::GetType(type));
+        group.fSkipped += 1;
+      }
+      if (!group.fProto.empty())
+        group.fProto += ", ";
+      group.fProto += type;
+    }
+    if (!viable)
+      continue;
+
+    auto same = std::find_if(groups.begin(), groups.end(), [&](const Group& g) {
+      return g.fProto == group.fProto;
+    });
+    if (same != groups.end())
+      same->fCandidates.push_back(fn);
+    else
+      groups.push_back(std::move(group));
+  }
+
+  interop::TCppMethod_t best = nullptr;
+  size_t best_skipped = 0;
+  for (const Group& group : groups) {
+    std::vector<interop::TCppMethod_t> ambiguous;
+    interop::TCppMethod_t method = interop::BestOverloadFunctionMatch(
+        group.fCandidates, group.fProto, ambiguous, nullptr, is_operator);
+    if (method && (!best || group.fSkipped < best_skipped)) {
+      best = method;
+      best_skipped = group.fSkipped;
+    }
+  }
+  return best;
+}
+
 std::string cpyrt::Utility::ConstructTemplateArgs(
     PyObject* pyname, PyObject* tpArgs, PyObject* args, ArgPreference pref,
     int argoff, int* pcnt, bool usingThisParameter) {

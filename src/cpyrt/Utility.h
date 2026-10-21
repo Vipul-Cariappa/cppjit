@@ -43,6 +43,13 @@ std::string GetPyCallableAnnotation(PyObject* pyobj);
 bool AddTypeName(std::string& tmpl_name, PyObject* tn, PyObject* arg,
                  ArgPreference pref, int* pcnt = nullptr,
                  bool smart_as_pointee = false);
+// overload resolution for a call with the keyword arguments kwnames, of the
+// types kw_types, that follow npos positional arguments, spelled in proto
+interop::TCppMethod_t
+BestKeywordsMatch(const std::vector<interop::TCppMethod_t>& candidates,
+                  const std::string& proto, size_t npos, PyObject* kwnames,
+                  const std::vector<std::string>& kw_types,
+                  bool is_operator = false);
 std::string ConstructTemplateArgs(PyObject* pyname, PyObject* tpArgs,
                                   PyObject* args = nullptr,
                                   ArgPreference = kNone, int argoff = 0,

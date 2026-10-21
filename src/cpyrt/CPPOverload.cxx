@@ -631,6 +631,7 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
                                  !is_static && !overloads.empty() &&
                                  interop::IsNonStaticMethod(overloads.front());
 
+  interop::TCppMethod_t meth = nullptr;
   ctxt.fFlags |= CallContext::kAllowImplicit;
   {
     size_t i = ctxt.fFlags & CallContext::kIsConstructor && !im_self ? 1 : 0;
@@ -780,22 +781,32 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
       }
     }
     if (kwds) {
+      std::vector<std::string> kw_types(PyTuple_GET_SIZE(kwds));
       for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(kwds); i++) {
-        if (!proto.empty())
-          proto += ", ";
         PyObject* obj = cpyrt_PyArgs_GET_ITEM(args, i + nArgs);
         PyObject* typ = (PyObject*)Py_TYPE(obj);
-        if (!AddTypeName(proto, typ, obj, Utility::kNone)) {
-          proto += "__cppjit_internal::UnknownType";
-          break; // ???: do we need to raise error here
-        }
+        if (!AddTypeName(kw_types[i], typ, obj, Utility::kNone))
+          kw_types[i] = "__cppjit_internal::UnknownType";
       }
+      // the keyword arguments are matched to the parameters by name, after the
+      // positional ones (without the object)
+      const size_t npos = nArgs -
+                          (IsConstructor(ctxt.fFlags) && !im_self ? 1 : 0) -
+                          (self_is_first_arg ? 1 : 0);
+      meth = Utility::BestKeywordsMatch(overloads, proto, npos, kwds, kw_types,
+                                        is_operator);
+      // if the names fit no candidate, resolve with the keyword values in the
+      // order given, so that the call reports the unexpected keyword
+      for (const auto& type : kw_types)
+        proto += (proto.empty() ? "" : ", ") + type;
     }
   }
 
   std::vector<interop::TCppMethod_t> ambiguous_candidates;
-  interop::TCppMethod_t meth = interop::BestOverloadFunctionMatch(
-      overloads, proto, ambiguous_candidates, /*TODO:*/ nullptr, is_operator);
+  if (!meth)
+    meth = interop::BestOverloadFunctionMatch(overloads, proto,
+                                              ambiguous_candidates,
+                                              /*TODO:*/ nullptr, is_operator);
   if (!meth && (ctxt.fFlags & CallContext::kIsConstructor)) {
     // this might be a POD class/struct
     // and might need the self* for the overload resolution
