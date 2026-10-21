@@ -26,8 +26,10 @@ import ctypes
 import gc
 import os
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from functools import partial
+from typing import Any
 
 import cppjit
 import pytest
@@ -39,7 +41,7 @@ subprocess.run(["make", "cpp/callsDict.so"], cwd=HERE, check=True)
 cppjit.load_reflection_info(os.path.join(HERE, "cpp", "callsDict"))
 
 # callgrind markers; they do nothing outside valgrind
-_markers = ctypes.CDLL(os.path.join(HERE, "cpp", "callsDict.so"))
+_markers: ctypes.CDLL = ctypes.CDLL(os.path.join(HERE, "cpp", "callsDict.so"))
 _markers.bench_dump.argtypes = [ctypes.c_char_p]
 _toggle = _markers.bench_toggle_collect
 
@@ -52,12 +54,11 @@ if (
         "the valgrind headers (make CPPFLAGS=-I<valgrind include dir>)"
     )
 
-# The markers' own cost, which collect subtracts from every count. The empty
-# measurement mirrors _measure, so that only the call itself remains.
-_noop = lambda fn, args: None  # noqa: E731
+# calls a function looked up from a copy of the API with its arguments
+Invoker = Callable[[Any, tuple[Any, ...]], Any]
 
 
-def _measure(name, invoke, fn, args):
+def _measure(name: str, invoke: Invoker, fn: Any, args: tuple[Any, ...]) -> Any:
     # a collection triggered inside the call would count towards it, and
     # whether one triggers depends on everything allocated before
     gc.collect()
@@ -70,12 +71,18 @@ def _measure(name, invoke, fn, args):
     return result
 
 
+def _noop(fn: Any, args: tuple[Any, ...]) -> None:
+    pass
+
+
+# The markers' own cost, which collect subtracts from every count. The empty
+# measurement mirrors _measure, so that only the call itself remains.
 _measure("baseline", _noop, None, ())
 
 # arguments stay alive: a callback that dies hands its wrapper to the next one
-_keepalive = []
+_keepalive: list[tuple[Any, ...]] = []
 
-_UNCHECKED = object()
+_UNCHECKED: Any = object()
 
 
 @dataclass(frozen=True)
@@ -83,28 +90,38 @@ class Case:
     group: str
     func: str
     # builds fresh arguments for one call
-    args: Callable[[], tuple]
+    args: Callable[[], tuple[Any, ...]]
     expect: Any = _UNCHECKED
     # explicit template arguments, as in func[tmpl](*args)
-    tmpl: Optional[str] = None
-    name: Optional[str] = None
+    tmpl: str | None = None
+    name: str | None = None
 
     @property
-    def id(self):
+    def id(self) -> str:
         return "%s/%s" % (self.group, self.name or self.func)
 
-    def invoker(self):
+    def invoker(self) -> Invoker:
         if self.tmpl is None:
             return lambda fn, args: fn(*args)
         tmpl = self.tmpl
         return lambda fn, args: fn[tmpl](*args)
 
 
-def _primitive_cases():
+def _args(*values: Any) -> Callable[[], tuple[Any, ...]]:
+    """Arguments that are the same for every call."""
+    return lambda: values
+
+
+def _built(*makers: Callable[[], Any]) -> Callable[[], tuple[Any, ...]]:
+    """Arguments built anew for every call."""
+    return lambda: tuple(make() for make in makers)
+
+
+def _primitive_cases() -> list[Case]:
     # tag: (value, result, pointer argument, reference argument)
     # The char types' pointers are C strings, so they take a str; the other
     # pointers and all references take a ctypes object.
-    primitives = {
+    primitives: dict[str, tuple[Any, Any, Callable[[], Any], Callable[[Any], Any]]] = {
         "bool": (True, True, lambda: ctypes.c_bool(True), ctypes.c_bool),
         "char": ("a", "a", lambda: "a", lambda v: ctypes.c_char(b"a")),
         "schar": (1, "\x01", lambda: "\x01", ctypes.c_byte),
@@ -127,21 +144,19 @@ def _primitive_cases():
     # cppjit has no converter for const references to the wide char types
     no_cref = {"wchar", "char16", "char32"}
 
-    cases = []
+    cases: list[Case] = []
     for tag, (value, result, ptr, ref) in primitives.items():
-        cases.append(Case("primitive", "pass_" + tag, lambda v=value: (v,), result))
-        cases.append(Case("primitive", "pass_ptr_" + tag, lambda p=ptr: (p(),), result))
+        cases.append(Case("primitive", "pass_" + tag, _args(value), result))
+        cases.append(Case("primitive", "pass_ptr_" + tag, _built(ptr), result))
         cases.append(
-            Case("primitive", "pass_ref_" + tag, lambda r=ref, v=value: (r(v),), result)
+            Case("primitive", "pass_ref_" + tag, _built(partial(ref, value)), result)
         )
         if tag not in no_cref:
-            cases.append(
-                Case("primitive", "pass_cref_" + tag, lambda v=value: (v,), result)
-            )
+            cases.append(Case("primitive", "pass_cref_" + tag, _args(value), result))
     return cases
 
 
-def _string_cases():
+def _string_cases() -> list[Case]:
     return [
         Case("string", "pass_string", lambda: ("abc",), "abc"),
         Case("string", "pass_string_cref", lambda: ("abc",), "abc"),
@@ -150,7 +165,7 @@ def _string_cases():
     ]
 
 
-def _class_cases():
+def _class_cases() -> list[Case]:
     g = cppjit.gbl
     return [
         Case("class", "pass_point", lambda: (g.Point(),)),
@@ -178,9 +193,9 @@ def _class_cases():
     ]
 
 
-def _overload_cases():
+def _overload_cases() -> list[Case]:
     g = cppjit.gbl
-    args = [
+    args: list[Callable[[], tuple[Any, ...]]] = [
         lambda: (g.Point(), g.Red),
         lambda: (g.Widget(), g.Shape.Circle),
         lambda: (g.Particle(), g.Point(), g.Red),
@@ -193,7 +208,7 @@ def _overload_cases():
     ]
 
 
-def _template_cases():
+def _template_cases() -> list[Case]:
     cases = [
         Case("template", "tmpl_deduce", lambda: (1,), 1, name="tmpl_deduce(int)"),
         Case("template", "tmpl_deduce", lambda: (1.0,), 1.0, name="tmpl_deduce(float)"),
@@ -201,7 +216,7 @@ def _template_cases():
             "template", "tmpl_deduce", lambda: (True,), True, name="tmpl_deduce(bool)"
         ),
     ]
-    explicit = [
+    explicit: list[tuple[str, Any, Any]] = [
         ("bool", True, True),
         ("char", "a", "a"),
         ("short", 1, 1),
@@ -217,7 +232,7 @@ def _template_cases():
             Case(
                 "template",
                 "tmpl_pass",
-                lambda v=value: (v,),
+                _args(value),
                 result,
                 tmpl=tmpl,
                 name="tmpl_pass[%s]" % tmpl,
@@ -226,23 +241,23 @@ def _template_cases():
     return cases
 
 
-def _template_overload_cases():
+def _template_overload_cases() -> list[Case]:
     g = cppjit.gbl
-    cases = []
+    cases: list[Case] = []
     for cls in ("Point", "Widget", "Particle"):
         make = getattr(g, cls)
         cases += [
             Case(
                 "template_overload",
                 "tmpl_overloaded",
-                lambda m=make: (m(),),
+                _built(make),
                 1,
                 name="tmpl_overloaded_1(%s)" % cls,
             ),
             Case(
                 "template_overload",
                 "tmpl_overloaded",
-                lambda m=make: (m(), g.Red),
+                _built(make, lambda: g.Red),
                 2,
                 name="tmpl_overloaded_2(%s)" % cls,
             ),
@@ -266,7 +281,7 @@ def _template_overload_cases():
     return cases
 
 
-def _callback_cases():
+def _callback_cases() -> list[Case]:
     # The args build a new Python callable per call, so that the first call
     # also pays for wrapping it; the hot benchmark reuses one callable.
     g = cppjit.gbl
@@ -318,7 +333,7 @@ def _callback_cases():
     ]
 
 
-def _all_cases():
+def _all_cases() -> list[Case]:
     return (
         _primitive_cases()
         + _string_cases()
@@ -334,26 +349,26 @@ CASES = _all_cases()
 cases = pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])
 
 
-def _check(case, result):
+def _check(case: Case, result: Any) -> None:
     if case.expect is not _UNCHECKED:
         assert result == case.expect, case.id
 
 
-def _call(case, ns):
+def _call(case: Case, ns: Any) -> tuple[Any, tuple[Any, ...]]:
     fn, args = getattr(ns, case.func), case.args()
     _keepalive.append(args)
     return fn, args
 
 
 @cases
-def test_first_call(request, case):
+def test_first_call(request: pytest.FixtureRequest, case: Case) -> None:
     invoke = case.invoker()
     _check(case, invoke(*_call(case, cppjit.gbl.warmup)))
     _check(case, _measure(request.node.name, invoke, *_call(case, cppjit.gbl.cold)))
 
 
 @cases
-def test_successive_call(request, case):
+def test_successive_call(request: pytest.FixtureRequest, case: Case) -> None:
     invoke = case.invoker()
     fn, args = _call(case, cppjit.gbl.hot)
     _check(case, invoke(fn, args))

@@ -16,16 +16,24 @@ import json
 import math
 import os
 import sys
+from collections.abc import Callable
+from typing import Any
+
+# kind, group, case, instructions
+Benchmark = tuple[str, str, str, int]
+# kind, group, case, base's instructions, head's, head/base
+Row = tuple[str, str, str, int, int, float]
 
 KINDS = ("first_call", "successive_call")
 SHORT = {"first_call": "first", "successive_call": "hot"}
 TRIGGER = "desc: Trigger: Client Request: "
 
 
-def collect(args):
-    counts = {}
+def collect(args: argparse.Namespace) -> int:
+    counts: dict[str, int] = {}
     for path in glob.glob(os.path.join(args.dumps, "callgrind.out*")):
-        name = total = None
+        name: str | None = None
+        total: int | None = None
         with open(path) as f:
             for line in f:
                 if line.startswith(TRIGGER):
@@ -47,12 +55,12 @@ def collect(args):
     return 0
 
 
-def load(path):
+def load(path: str) -> tuple[dict[str, Any], dict[str, Benchmark]]:
     """The results and {name: (kind, group, case, count)} of their benchmarks."""
 
     with open(path) as f:
         results = json.load(f)
-    benchmarks = {}
+    benchmarks: dict[str, Benchmark] = {}
     for name, count in results["benchmarks"].items():
         # name is test_<kind>[<group>/<case>]
         test, _, param = name.partition("[")
@@ -61,27 +69,27 @@ def load(path):
     return results, benchmarks
 
 
-def fmt_count(n):
+def fmt_count(n: float) -> str:
     for scale, suffix in ((1e9, " G"), (1e6, " M"), (1e3, " k")):
         if n >= scale:
             return "%.4g%s" % (n / scale, suffix)
     return "%d" % n
 
 
-def fmt_change(ratio):
+def fmt_change(ratio: float) -> str:
     return "%+.2f%%" % ((ratio - 1) * 100)
 
 
-def geomean(values):
+def geomean(values: list[int]) -> float:
     # a count can be 0 when a call costs no more than the markers
     return math.exp(sum(math.log(max(v, 1)) for v in values) / len(values))
 
 
-def compare(args):
+def compare(args: argparse.Namespace) -> int:
     base_results, base = load(args.base)
     head_results, head = load(args.head)
     limit = 1 + args.threshold / 100
-    rows = []
+    rows: list[Row] = []
     for name in sorted(set(base) & set(head)):
         kind, group, case, b = base[name]
         h = head[name][3]
@@ -110,7 +118,7 @@ def compare(args):
     if base_sha and head_sha:
         url = "%s/commit/" % args.repo_url if args.repo_url else None
 
-        def commit(sha):
+        def commit(sha: str) -> str:
             return "[`%s`](%s%s)" % (sha[:7], url, sha) if url else "`%s`" % sha[:7]
 
         out.append(
@@ -125,7 +133,7 @@ def compare(args):
 
     # codecov-style summary: one line per kind and group with the geometric
     # mean of its counts; '-' marks a regression and '+' an improvement
-    def line(sign, label, b, h, change):
+    def line(sign: str, label: str, b: str, h: str, change: str) -> str:
         return "%s %-26s%11s%11s%10s" % (sign, label, b, h, change)
 
     width = len(line(" ", "", "", "", ""))
@@ -138,11 +146,20 @@ def compare(args):
     for kind in KINDS:
         for group in sorted({r[1] for r in rows if r[0] == kind}):
             sel = [r for r in rows if r[0] == kind and r[1] == group]
-            b = geomean([r[3] for r in sel])
-            h = geomean([r[4] for r in sel])
-            sign = "-" if h / b > limit else "+" if h / b < 1 / limit else " "
+            base_mean = geomean([r[3] for r in sel])
+            head_mean = geomean([r[4] for r in sel])
+            ratio = head_mean / base_mean
+            sign = "-" if ratio > limit else "+" if ratio < 1 / limit else " "
             label = "%s/%s" % (SHORT[kind], group)
-            out.append(line(sign, label, fmt_count(b), fmt_count(h), fmt_change(h / b)))
+            out.append(
+                line(
+                    sign,
+                    label,
+                    fmt_count(base_mean),
+                    fmt_count(head_mean),
+                    fmt_change(ratio),
+                )
+            )
     out.append("=" * width)
     out.append(line("-", "Slower", "", "", str(len(slower))))
     out.append(line("+", "Faster", "", "", str(len(faster))))
@@ -154,7 +171,7 @@ def compare(args):
         out.append(line(" ", "Removed", "", "", str(len(removed))))
     out += ["```", ""]
 
-    def table(selected):
+    def table(selected: list[Row]) -> list[str]:
         lines = [
             "| Benchmark | %s | %s | Δ | |" % (base_label, head_label),
             "|---|---:|---:|---:|---|",
@@ -195,7 +212,7 @@ def compare(args):
     return 1 if slower else 0
 
 
-def export(args):
+def export(args: argparse.Namespace) -> int:
     _, benchmarks = load(args.results)
     for kind in KINDS:
         data = [
@@ -208,7 +225,7 @@ def export(args):
     return 0
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -241,7 +258,8 @@ def main(argv=None):
     p.set_defaults(func=export)
 
     args = parser.parse_args(argv)
-    return args.func(args)
+    func: Callable[[argparse.Namespace], int] = args.func
+    return func(args)
 
 
 if __name__ == "__main__":
