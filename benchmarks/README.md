@@ -26,6 +26,7 @@ cd benchmarks
 ./callgrind.sh counts.json                 # count everything (~2 min)
 ./callgrind.sh counts.json -- -k first     # only some cases
 python -m pytest test_calls.py             # no counts, only check results
+python report.py compare --base main.json --head counts.json
 ```
 
 `callgrind.sh` needs valgrind and its headers (pass `CPPFLAGS=-I<dir>` if
