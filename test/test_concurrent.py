@@ -89,6 +89,10 @@ class TestCONCURRENT:
         if t.is_alive():  # was timed-out
             cppjit.gbl.test12_timeout.stopit[0] = True
 
+    @mark.xfail(
+        reason="clang on-demand parsing: a block-scope declaration goes "
+        "missing when std::__terminate's deferred body is parsed"
+    )
     def test04_cpp_threading_with_exceptions(self):
         """Threads and Python exceptions"""
 
