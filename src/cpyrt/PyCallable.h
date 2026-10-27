@@ -43,6 +43,8 @@ public:
   virtual interop::DeallocType GetDeallocBehaviour(size_t /* index */) {
     return interop::DeallocType::Opaque;
   }
+  // true when at least one parameter carries a releasing attribute
+  virtual bool MayReleaseArgs() { return false; }
 
   virtual PyObject* GetScopeProxy() = 0;
   virtual interop::TCppFuncAddr_t GetFunctionAddress() = 0;

@@ -737,6 +737,23 @@ interop::DeallocType cpyrt::CPPMethod::GetDeallocBehaviour(size_t index) {
 }
 
 //----------------------------------------------------------------------------
+bool cpyrt::CPPMethod::MayReleaseArgs() {
+  if (!fDeallocType) {
+    fDeallocType.emplace();
+    if (interop::TCppMethod_t method = GetMethod())
+      interop::IsDeallocator(method, *fDeallocType);
+    fMayRelease = false;
+    for (interop::DeallocType dt : *fDeallocType)
+      if (dt != interop::DeallocType::Opaque &&
+          dt != interop::DeallocType::None) {
+        fMayRelease = true;
+        break;
+      }
+  }
+  return fMayRelease;
+}
+
+//----------------------------------------------------------------------------
 PyObject* cpyrt::CPPMethod::GetScopeProxy() {
   // Get or build the scope of this method.
   return CreateScopeProxy(fScope);

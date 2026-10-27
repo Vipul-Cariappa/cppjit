@@ -65,6 +65,7 @@ public:
   bool IsConst() override;
   interop::AllocType GetAllocBehaviour() override;
   interop::DeallocType GetDeallocBehaviour(size_t index) override;
+  bool MayReleaseArgs() override;
 
   PyObject* GetScopeProxy() override;
   interop::TCppFuncAddr_t GetFunctionAddress() override;
@@ -126,6 +127,7 @@ protected:
   int fArgsRequired;
   std::optional<interop::AllocType> fAllocType;
   std::optional<std::vector<interop::DeallocType>> fDeallocType;
+  bool fMayRelease = false;
 };
 
 } // namespace cppjit::cpyrt

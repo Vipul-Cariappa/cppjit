@@ -193,74 +193,78 @@ static inline PyObject* HandleReturn(CPPOverload* pymeth, CPPInstance* im_self,
       }
     }
 
-    // an argument that the called function releases belongs to C++ from now
-    // on, else Python frees it a second time
-    const Py_ssize_t nargs = cpyrt_PyArgs_GET_SIZE(args, nargsf);
-    const Py_ssize_t numKwds =
-        kwds && PyTuple_CheckExact(kwds) ? PyTuple_GET_SIZE(kwds) : 0;
-    // the keyword values follow the positional ones in call order, so their
-    // names are what tell which parameter each one belongs to
-    PyObject* argnames = numKwds ? method->GetSignatureNames() : nullptr;
+    // nothing to transfer unless some parameter carries a releasing
+    // attribute; the answer is cached on the callable
+    if (method->MayReleaseArgs()) {
+      // an argument that the called function releases belongs to C++ from now
+      // on, else Python frees it a second time
+      const Py_ssize_t nargs = cpyrt_PyArgs_GET_SIZE(args, nargsf);
+      const Py_ssize_t numKwds =
+          kwds && PyTuple_CheckExact(kwds) ? PyTuple_GET_SIZE(kwds) : 0;
+      // the keyword values follow the positional ones in call order, so their
+      // names are what tell which parameter each one belongs to
+      PyObject* argnames = numKwds ? method->GetSignatureNames() : nullptr;
 
-    const bool isBound = pymeth->fSelf != nullptr;
-    // Tells if there is an implicit `this`
-    Py_ssize_t paramShift = 0;
-    // Tells if self parameter should be dropped (may be bound function or
-    // static with self in) or added
-    Py_ssize_t argShift = 0;
-    if (dynamic_cast<CPPFunction*>(method)) {
-      // For a plain func, only case there is a self is when it is bound
-      argShift = isBound ? 1 : 0;
-      // There is no implicit `this` in plain functions
-      paramShift = 0;
-    } else if (auto* CPPCM = dynamic_cast<CPPClassMethod*>(method)) {
-      // Check ShouldDropSelf
-      argShift = CPPCM->ShouldDropSelf(isBound, args, nargs) ? -1 : 0;
-      // Static methods do not carry implicit `this`
-      paramShift = 0;
-    }
-    // Only remain possibility is CPPMethod and its other children which acts as
-    // CPPMethod
-    else {
-      // If method is bound, self is carried outside of args
-      argShift = isBound ? 1 : 0;
-      // A non-static method always keeps implicit `this`
-      paramShift = 1;
-    }
-
-    // the array holds the positional values first, then the keyword ones
-    for (Py_ssize_t i = 0; i < nargs + numKwds; i++) {
-      // only a C++ object can hold memory that the callee releases
-      if (!CPPInstance_Check(args[i]) ||
-          !(((CPPInstance*)args[i])->fFlags & CPPInstance::kIsOwner))
-        continue;
-
-      Py_ssize_t slot = -1; // no slot of its own
-      if (i < nargs)
-        slot = i + argShift;
+      const bool isBound = pymeth->fSelf != nullptr;
+      // Tells if there is an implicit `this`
+      Py_ssize_t paramShift = 0;
+      // Tells if self parameter should be dropped (may be bound function or
+      // static with self in) or added
+      Py_ssize_t argShift = 0;
+      if (dynamic_cast<CPPFunction*>(method)) {
+        // For a plain func, only case there is a self is when it is bound
+        argShift = isBound ? 1 : 0;
+        // There is no implicit `this` in plain functions
+        paramShift = 0;
+      } else if (auto* CPPCM = dynamic_cast<CPPClassMethod*>(method)) {
+        // Check ShouldDropSelf
+        argShift = CPPCM->ShouldDropSelf(isBound, args, nargs) ? -1 : 0;
+        // Static methods do not carry implicit `this`
+        paramShift = 0;
+      }
+      // Only remain possibility is CPPMethod and its other children which acts as
+      // CPPMethod
       else {
-        // The place of a keyword value means nothing, its name picks the
-        // parameter. kwds has the names in the same order, so kwds[i - nargs]
-        // names args[i].
-        for (Py_ssize_t iarg = 0; iarg < PyTuple_GET_SIZE(argnames); iarg++) {
-          if (PyUnicode_Compare(PyTuple_GET_ITEM(argnames, iarg),
-                                PyTuple_GET_ITEM(kwds, i - nargs)) == 0) {
-            slot = iarg + paramShift;
-            break;
+        // If method is bound, self is carried outside of args
+        argShift = isBound ? 1 : 0;
+        // A non-static method always keeps implicit `this`
+        paramShift = 1;
+      }
+
+      // the array holds the positional values first, then the keyword ones
+      for (Py_ssize_t i = 0; i < nargs + numKwds; i++) {
+        // only a C++ object can hold memory that the callee releases
+        if (!CPPInstance_Check(args[i]) ||
+            !(((CPPInstance*)args[i])->fFlags & CPPInstance::kIsOwner))
+          continue;
+
+        Py_ssize_t slot = -1; // no slot of its own
+        if (i < nargs)
+          slot = i + argShift;
+        else {
+          // The place of a keyword value means nothing, its name picks the
+          // parameter. kwds has the names in the same order, so kwds[i - nargs]
+          // names args[i].
+          for (Py_ssize_t iarg = 0; iarg < PyTuple_GET_SIZE(argnames); iarg++) {
+            if (PyUnicode_Compare(PyTuple_GET_ITEM(argnames, iarg),
+                                  PyTuple_GET_ITEM(kwds, i - nargs)) == 0) {
+              slot = iarg + paramShift;
+              break;
+            }
           }
         }
-      }
-      // the callee drops this argument, or no name of it matches a parameter
-      if (slot < 0)
-        continue;
+        // the callee drops this argument, or no name of it matches a parameter
+        if (slot < 0)
+          continue;
 
-      const interop::DeallocType DT = method->GetDeallocBehaviour((size_t)slot);
-      if (DT == interop::DeallocType::None ||
-          DT == interop::DeallocType::Opaque)
-        continue;
-      ((CPPInstance*)args[i])->CppOwns();
+        const interop::DeallocType DT = method->GetDeallocBehaviour((size_t)slot);
+        if (DT == interop::DeallocType::None ||
+            DT == interop::DeallocType::Opaque)
+          continue;
+        ((CPPInstance*)args[i])->CppOwns();
+      }
+      Py_XDECREF(argnames);
     }
-    Py_XDECREF(argnames);
 
     // if this new object falls inside self, make sure its lifetime is proper
     if (!(pymeth->fMethodInfo->fFlags & CallContext::kNeverLifeLine)) {
