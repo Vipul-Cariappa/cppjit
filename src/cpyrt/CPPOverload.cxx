@@ -710,9 +710,13 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
   bool is_operator = false;
   bool is_static = false;
   for (auto i : pymeth->fMethodInfo->fMethods) {
-    if (is_operator || dynamic_cast<cpyrt::CPPMethod*>(i)->IsOperator())
+    // Python overloads (added with __add_overload__) are tried below
+    auto* cppmethod = dynamic_cast<cpyrt::CPPMethod*>(i);
+    if (!cppmethod)
+      continue;
+    if (is_operator || cppmethod->IsOperator())
       is_operator = true;
-    if (is_static || dynamic_cast<cpyrt::CPPMethod*>(i)->IsStaticMethod())
+    if (is_static || cppmethod->IsStaticMethod())
       is_static = true;
     overloads.push_back(i->GetMethod());
   }
@@ -974,6 +978,16 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
         return nullptr;
       }
     }
+  }
+  // no C++ overload matches, so try the Python ones in order
+  for (auto i : pymeth->fMethodInfo->fMethods) {
+    if (dynamic_cast<cpyrt::CPPMethod*>(i))
+      continue;
+    PyObject* result = i->Call(im_self, args, nargsf, kwds, &ctxt);
+    if (result)
+      return HandleReturn(pymeth, im_self, result, i, args, nargsf, kwds);
+    PyErr_Clear();
+    ResetCallState(pymeth->fSelf, im_self);
   }
   std::ostringstream overload_signatures;
   if (ambiguous_candidates.empty()) {
