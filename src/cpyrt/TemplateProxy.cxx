@@ -28,8 +28,24 @@ static inline std::string targs2str(TemplateProxy* pytmpl) {
 
 //----------------------------------------------------------------------------
 TemplateInfo::TemplateInfo()
-    : fPyClass(nullptr), fOverloads(nullptr), fDoc(nullptr) {
+    : fPyClass(nullptr), fOverloads(nullptr), fDoc(nullptr),
+      fFlags(CallContext::kNone) {
   /* empty */
+}
+
+//----------------------------------------------------------------------------
+// Call flags that can be set on a TemplateProxy and that have to be forwarded
+// to the CPPOverloads the template dispatches to.
+static constexpr uint32_t gTemplateFlagsMask = CallContext::kReleaseGIL;
+
+static inline void ApplyTemplateFlags(TemplateProxy* pytmpl, PyObject* pymeth) {
+  // Transfer the proxy-level call flags onto the overload that is about to be
+  // called (or was just instantiated).
+  if (!CPPOverload_Check(pymeth))
+    return;
+  uint32_t& flags = ((CPPOverload*)pymeth)->fMethodInfo->fFlags;
+  flags = (flags & ~gTemplateFlagsMask) |
+          (pytmpl->fTI->fFlags & gTemplateFlagsMask);
 }
 
 //----------------------------------------------------------------------------
@@ -448,6 +464,7 @@ static inline PyObject* CallMethodImp(TemplateProxy* pytmpl, PyObject*& pymeth,
   PyObject* result;
   if (!impOK && CPPOverload_Check(pymeth))
     ((CPPOverload*)pymeth)->fFlags |= CallContext::kNoImplicit;
+  ApplyTemplateFlags(pytmpl, pymeth);
   bool isNS =
       (((CPPScope*)pytmpl->fTI->fPyClass)->fFlags & CPPScope::kIsNamespace);
   if (isNS && pytmpl->fSelf && pytmpl->fSelf != Py_None) {
@@ -520,6 +537,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
     }
 
     if (ol != nullptr) {
+      ApplyTemplateFlags(pytmpl, (PyObject*)ol);
       if (!pytmpl->fSelf || pytmpl->fSelf == Py_None) {
         result = cpyrt_tp_call((PyObject*)ol, args, nargsf, kwds);
       } else {
@@ -690,6 +708,41 @@ static int tpp_setuseffi(CPPOverload*, PyObject*, void*) {
 }
 
 //-----------------------------------------------------------------------------
+static PyObject* tpp_getthreaded(TemplateProxy* pytmpl, void*) {
+  if (pytmpl->fTI->fFlags & CallContext::kReleaseGIL) {
+    Py_RETURN_TRUE;
+  }
+  Py_RETURN_FALSE;
+}
+
+//-----------------------------------------------------------------------------
+static int tpp_setthreaded(TemplateProxy* pytmpl, PyObject* value, void*) {
+  long istrue = 0;
+  if (value) { // no value means delete, which is taken as false
+    istrue = PyLong_AsLong(value);
+    if (istrue == -1 && PyErr_Occurred()) {
+      PyErr_SetString(PyExc_ValueError,
+                      "a boolean 1 or 0 is required for __release_gil__");
+      return -1;
+    }
+  }
+
+  if (istrue)
+    pytmpl->fTI->fFlags |= CallContext::kReleaseGIL;
+  else
+    pytmpl->fTI->fFlags &= ~(uint32_t)CallContext::kReleaseGIL;
+
+  // update the overloads that were already instantiated through this proxy, so
+  // that handles held onto them see the change as well
+  for (const auto& p : pytmpl->fTI->fDispatchMap) {
+    for (const auto& c : p.second)
+      ApplyTemplateFlags(pytmpl, (PyObject*)c.second);
+  }
+
+  return 0;
+}
+
+//-----------------------------------------------------------------------------
 static PyObject* tpp_gettemplateargs(TemplateProxy* self, void*) {
   if (!self->fTemplateArgs) {
     Py_RETURN_NONE;
@@ -713,6 +766,8 @@ static PyGetSetDef tpp_getset[] = {
     {"__doc__", (getter)tpp_doc, (setter)tpp_doc_set, nullptr, nullptr},
     {"__useffi__", (getter)tpp_getuseffi, (setter)tpp_setuseffi, "unused",
      nullptr},
+    {"__release_gil__", (getter)tpp_getthreaded, (setter)tpp_setthreaded,
+     "If true, releases GIL on call into C++", nullptr},
     {"__template_args__", (getter)tpp_gettemplateargs,
      (setter)tpp_settemplateargs, "the template arguments for this method",
      nullptr},

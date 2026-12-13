@@ -38,6 +38,7 @@ public:
   TP_DispatchMap_t fDispatchMap;
   PyObject* fDoc;
   bool fIsConstructor;
+  uint32_t fFlags;
 };
 
 typedef std::shared_ptr<TemplateInfo> TP_TInfo_t;

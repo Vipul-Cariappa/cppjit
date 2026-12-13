@@ -333,3 +333,74 @@ class TestCONCURRENT:
         callback = gbl.NS1.callback
         callback.__release_gil__ = True
         assert callback(add, 1, 2) == 3
+
+    def test09_release_gil_on_templates(self):
+        """Test __release_gil__ on a TemplateProxy"""
+
+        import threading
+        import time
+
+        import cppjit
+        from cppjit import gbl
+
+        cppjit.cppdef(r"""
+            namespace TemplateGIL {
+            template<typename T>
+            T spin(T t, int ms) {
+                auto end = std::chrono::steady_clock::now() +
+                           std::chrono::milliseconds(ms);
+                while (std::chrono::steady_clock::now() < end) {}
+                return t + t;
+            }
+            struct Holder {
+                template<typename T>
+                T spin(T t, int ms) { return TemplateGIL::spin(t, ms); }
+            }; }
+        """)
+
+        def timed(callable_, nthreads=4, ms=200):
+            results = []
+            lock = threading.Lock()
+
+            def run(v):
+                res = callable_(v, ms)
+                with lock:
+                    results.append(res)
+
+            threads = [
+                threading.Thread(target=run, args=(float(i),)) for i in range(nthreads)
+            ]
+            start = time.time()
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            elapsed = time.time() - start
+
+            assert sorted(results) == [2.0 * i for i in range(nthreads)]
+            return elapsed
+
+        spin = gbl.TemplateGIL.spin
+
+        # the flag is off by default and shared by all handles of the template
+        assert spin.__release_gil__ is False
+        spin.__release_gil__ = True
+        assert gbl.TemplateGIL.spin.__release_gil__ is True
+        assert spin["double"].__release_gil__ is True
+
+        # auto-instantiation, explicit instantiation and the memoized path
+        serial = 4 * 0.200
+        assert timed(spin) < serial
+        assert timed(spin) < serial  # now memoized
+        assert timed(spin["double"]) < serial
+
+        # also for a templated method of a class
+        holder = gbl.TemplateGIL.Holder()
+        holder.spin.__release_gil__ = True
+        assert timed(holder.spin) < serial
+
+        # and it can be turned off again
+        spin.__release_gil__ = False
+        assert spin.__release_gil__ is False
+        if not IS_FREE_THREADED:  # without the GIL, the calls run in parallel anyway
+            assert timed(spin) >= serial
