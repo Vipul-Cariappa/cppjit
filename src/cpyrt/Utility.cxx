@@ -400,18 +400,52 @@ cpyrt::Utility::FindBinaryOperator(const std::string& lcname,
 
 //----------------------------------------------------------------------------
 static inline std::string AnnotationAsText(PyObject* pyobj) {
-  if (!PyUnicode_Check(pyobj)) {
-    PyObject* pystr = PyObject_GetAttr(pyobj, cpyrt::PyStrings::gName);
-    if (!pystr) {
-      PyErr_Clear();
-      pystr = PyObject_Str(pyobj);
-    }
+  // Render a single entry of a __annotations__ dict as the name of a C++ type.
 
-    std::string str = PyUnicode_AsUTF8(pystr);
-    Py_DECREF(pystr);
-    return str;
+  // a plain string is a C++ type name already and is passed through verbatim
+  if (PyUnicode_Check(pyobj))
+    return PyUnicode_AsUTF8(pyobj);
+
+  // "None" (and, for good measure, NoneType) declares a void return
+  if (pyobj == Py_None || pyobj == (PyObject*)Py_TYPE(Py_None))
+    return "void";
+
+  // Python builtins that have a natural C++ counterpart; note that a Python
+  // float is a C++ double (use cppjit.gbl.float for the 32b type)
+  if (pyobj == (PyObject*)&PyBool_Type)
+    return "bool";
+  if (pyobj == (PyObject*)&PyLong_Type)
+    return "int";
+  if (pyobj == (PyObject*)&PyFloat_Type)
+    return "double";
+  if (pyobj == (PyObject*)&PyUnicode_Type)
+    return "std::string";
+  if (pyobj == (PyObject*)&PyComplex_Type)
+    return "std::complex<double>";
+
+  // anything that spells out its own C++ type: class proxies, the entries of
+  // the type map (e.g. cppjit.gbl.double), and the qualifier annotations
+  // (cppjit.ref, cppjit.pointer, cppjit.const)
+  PyObject* pycppname = PyObject_GetAttr(pyobj, cpyrt::PyStrings::gCppName);
+  if (pycppname) {
+    if (PyUnicode_Check(pycppname)) {
+      std::string str = PyUnicode_AsUTF8(pycppname);
+      Py_DECREF(pycppname);
+      return str;
+    }
+    Py_DECREF(pycppname);
+  } else
+    PyErr_Clear();
+
+  PyObject* pystr = PyObject_GetAttr(pyobj, cpyrt::PyStrings::gName);
+  if (!pystr) {
+    PyErr_Clear();
+    pystr = PyObject_Str(pyobj);
   }
-  return PyUnicode_AsUTF8(pyobj);
+
+  std::string str = PyUnicode_AsUTF8(pystr);
+  Py_DECREF(pystr);
+  return str;
 }
 
 std::string cpyrt::Utility::GetPyCallableAnnotation(PyObject* pyobj) {
