@@ -968,7 +968,7 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
               }
             }
           }
-          return HandleReturn(pymeth, im_self, result);
+          return HandleReturn(pymeth, im_self, result, i, args, nargsf, kwds);
         }
         return nullptr;
       }
