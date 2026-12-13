@@ -188,8 +188,8 @@ acquireOrCreateInterpreter(const InterOpPaths& Paths) {
 
   std::vector<const char*> args = {"-std=c++17"};
   args.push_back("-O3");
-#if !(defined(__arm64__) && defined(__APPLE__))
-  // apple silicon clang rejects -march=native
+#if !(defined(__arm64__) && defined(__APPLE__)) && !defined(__EMSCRIPTEN__)
+  // apple silicon clang rejects -march=native; so does the wasm32 target
   args.push_back("-march=native");
 #endif
   // Without clang's builtin headers the interpreter fails at its first
@@ -227,7 +227,13 @@ static void configureInterpreter(const InterOpPaths& Paths) {
 
   for (const std::string& dir : Paths.IncludeDirs)
     Cpp::AddIncludePath(dir.c_str());
+#ifndef __EMSCRIPTEN__
+  // Nothing to load under emscripten: the standard library there is libc++,
+  // statically linked into the hosting module. The name also resolves to
+  // something fetchable that is not wasm -- a 404 page -- so the loader
+  // reports "need to see wasm magic number" and leaves a failed entry behind.
   Cpp::LoadLibrary("libstdc++", /* lookup= */ true);
+#endif
 }
 
 static bool preloadHeaders() {
