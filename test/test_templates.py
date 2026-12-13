@@ -1573,6 +1573,114 @@ class TestTEMPLATES:
         assert ns.takes_bool(H, False) == 20
         assert ns.which(Dbl) == 3002
 
+    def test42_qualified_annotations(self):
+        """Annotations can spell out references, pointers and const"""
+
+        import cppjit
+        from cppjit import const, pointer, ref
+
+        cppjit.cppdef("""\
+        namespace QualifiedAnnotations {
+        struct Node { int fData; };
+
+        int which(int (*f)(Node))        { Node n{1}; return 1000 + f(n); }
+        int which(int (*f)(Node&))       { Node n{2}; return 2000 + f(n); }
+        int which(int (*f)(const Node&)) { Node n{3}; return 3000 + f(n); }
+        int which(int (*f)(Node*))       { Node n{4}; return 4000 + f(&n); }
+        int which(int (*f)(const Node*)) { Node n{5}; return 5000 + f(&n); }
+
+        int mutate(void (*f)(Node&), int start) {
+            Node n{start}; f(n); return n.fData;
+        }
+        int mutate_ptr(void (*f)(Node*), int start) {
+            Node n{start}; f(&n); return n.fData;
+        }
+
+        double via_dref(double (*f)(const double&), double x) { return f(x); }
+        }""")
+
+        ns = cppjit.gbl.QualifiedAnnotations
+        Node = ns.Node
+
+        # the spelling of each qualifier, and of their combinations; const
+        # always binds to the pointee/referee
+        assert ref[Node].__cpp_name__ == "QualifiedAnnotations::Node&"
+        assert pointer[Node].__cpp_name__ == "QualifiedAnnotations::Node*"
+        assert const[Node].__cpp_name__ == "const QualifiedAnnotations::Node"
+        assert const[ref[Node]].__cpp_name__ == "const QualifiedAnnotations::Node&"
+        assert ref[const[Node]] == const[ref[Node]]
+        assert const[pointer[Node]].__cpp_name__ == "const QualifiedAnnotations::Node*"
+        assert pointer[const[Node]] == const[pointer[Node]]
+        assert pointer[pointer[Node]].__cpp_name__ == "QualifiedAnnotations::Node**"
+
+        # markers are memoized and have a readable repr
+        assert ref[Node] is ref[Node]
+        assert repr(ref[Node]) == "<cppjit type 'QualifiedAnnotations::Node&'>"
+        assert repr(ref) == "cppjit.ref"
+
+        # they also work on the type map, on Python builtins, and on a plain
+        # C++ type name given as a string
+        assert ref[cppjit.gbl.double].__cpp_name__ == "double&"
+        assert const[ref[float]].__cpp_name__ == "const double&"
+        assert pointer[int].__cpp_name__ == "int*"
+        assert ref[bool].__cpp_name__ == "bool&"
+        assert ref["std::array<double, 3>"].__cpp_name__ == "std::array<double, 3>&"
+
+        # types that cannot be spelled in C++ are rejected, never silently
+        # turned into something else
+        with raises(TypeError):
+            ref[ref[Node]]
+        with raises(TypeError):
+            pointer[ref[Node]]
+        with raises(TypeError):
+            ref[object()]
+
+        def by_value(n: Node) -> int:
+            return n.fData
+
+        def by_ref(n: ref[Node]) -> int:
+            return n.fData
+
+        def by_cref(n: const[ref[Node]]) -> int:
+            return n.fData
+
+        def by_ptr(n: pointer[Node]) -> int:
+            return n.fData
+
+        def by_cptr(n: const[pointer[Node]]) -> int:
+            return n.fData
+
+        def by_str_ref(n: "QualifiedAnnotations::Node&") -> int:  # noqa: F722
+            return n.fData
+
+        # each annotation selects its own overload; callables that differ only
+        # in their qualifiers must not collide in the memoized dispatch, hence
+        # the repeat
+        for _ in range(2):
+            assert ns.which(by_value) == 1001
+            assert ns.which(by_ref) == 2002
+            assert ns.which(by_cref) == 3003
+            assert ns.which(by_ptr) == 4004
+            assert ns.which(by_cptr) == 5005
+            assert ns.which(by_str_ref) == 2002
+
+        # a reference annotation gives true reference semantics
+        def bump(n: ref[Node]) -> None:
+            n.fData += 10
+
+        def bump_ptr(n: pointer[Node]) -> None:
+            n.fData += 20
+
+        assert ns.mutate(bump, 5) == 15
+        assert ns.mutate_ptr(bump_ptr, 5) == 25
+
+        # and so does a qualified type map entry (a reference to a builtin
+        # arrives as a ctypes value)
+        def twice(x: const[ref[cppjit.gbl.double]]) -> cppjit.gbl.double:
+            return x.value * 2
+
+        assert ns.via_dref(twice, 3.5) == 7.0
+
     def test41_instantiation_failure_error_message(self):
         """Rejected instantiation names the template, not garbage"""
 

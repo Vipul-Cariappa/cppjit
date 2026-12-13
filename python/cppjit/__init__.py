@@ -48,6 +48,9 @@ __all__ = [
     "add_library_path",  # add a path to search for libraries
     "add_autoload_map",  # explicitly include an autoload map
     "set_debug",  # enable/disable debug output
+    "ref",  # annotation qualifier: T& from T
+    "pointer",  # annotation qualifier: T* from T
+    "const",  # annotation qualifier: const T from T
 ]
 
 import ctypes
@@ -65,6 +68,7 @@ except ImportError:
     _ispypy = False
 
 from . import _typemap
+from ._annotations import const, pointer, ref
 from ._version import __version__ as __version__
 
 # import separately instead of in the above try/except block for easier to
