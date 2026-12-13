@@ -779,6 +779,32 @@ class TestNUMBA:
             1.5, 2.5, 0.25, I1, I2, I3, 0.75
         )
 
+    def test16_object_argument_by_value(self):
+        """Numba-JITing of a template function taking an object by value"""
+
+        import cppjit
+
+        cppjit.cppdef(r"""\
+        struct NumbaPoint16 {
+            NumbaPoint16(double x, double y, double z) : fX(x), fY(y), fZ(z) {}
+            double sum() const { return fX + fY + fZ; }
+            double fX, fY, fZ;
+        };
+
+        template<typename T>
+        double scaled_sum16(T t, double scale, int n) {
+            return t.sum() * scale * n;
+        }""")
+
+        @numba.jit(nopython=True)
+        def go_fast(p):
+            return cppjit.gbl.scaled_sum16(p, 0.5, 4)
+
+        p = cppjit.gbl.NumbaPoint16(1.0, 2.0, 3.0)
+
+        assert go_fast(p) == 12.0
+        assert go_fast(p) == cppjit.gbl.scaled_sum16(p, 0.5, 4)
+
 
 @mark.skipif(has_numba == False, reason="numba not found")
 class TestNUMBA_DOC:

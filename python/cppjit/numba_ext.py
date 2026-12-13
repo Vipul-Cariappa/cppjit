@@ -138,6 +138,84 @@ def to_ref(type_list):
     return ref_list
 
 
+def cpp_parameter_types(decl):
+    """Extract the parameter declarations from a C++ function declaration.
+
+    Returns None if the parameter list can not be located.
+    """
+
+    if not decl:
+        return None
+
+    # locate the parameter list: the first '(' that is not nested in template
+    # arguments, and its matching ')'
+    angles = parens = 0
+    start = -1
+    for i, c in enumerate(decl):
+        if c == "<":
+            angles += 1
+        elif c == ">" and angles:
+            angles -= 1
+        elif not angles and c == "(":
+            if not parens:
+                start = i
+            parens += 1
+        elif not angles and c == ")":
+            parens -= 1
+            if not parens and start >= 0:
+                decl = decl[start + 1 : i]
+                break
+    else:
+        return None
+
+    # split on the top-level commas
+    params, current, depth = [], "", 0
+    for c in decl:
+        if c in "<([":
+            depth += 1
+        elif c in ">)]" and depth:
+            depth -= 1
+        elif c == "," and not depth:
+            params.append(current)
+            current = ""
+            continue
+        current += c
+    if current.strip():
+        params.append(current)
+
+    params = [p.split("=")[0].strip() for p in params]
+    if len(params) == 1 and params[0] in ("", "void"):
+        return []
+    return params
+
+
+def is_byval_object_arg(nbtype, param):
+    """Does C++ parameter declaration 'param' take the object by value?
+
+    Only objects that the x86-64 System V ABI passes in memory (trivially
+    copyable and larger than two eightbytes) are reported: those are the ones
+    that can be handed over as a pointer carrying the LLVM 'byval' attribute.
+    Non-trivial types are passed indirectly by Clang as well, so for those the
+    plain object pointer that Numba already has is the correct argument.
+    """
+
+    if not isinstance(nbtype, CppClassNumbaType):
+        return False
+    if nbtype.get_qualifier() != Qualified.default:
+        return False
+    if param is None or "&" in param or "*" in param:
+        return False
+
+    scope = nbtype.get_scope()
+    try:
+        if cppjit.sizeof(scope) <= 16:
+            return False
+        cppjit.include("type_traits")
+        return bool(cppjit.gbl.std.is_trivially_copyable[scope.__cpp_name__].value)
+    except Exception:
+        return False
+
+
 # TODO: looks like Numba treats unsigned types as signed when lowering,
 # which seems to work as they're just reinterpret_casts
 _cpp2ir = {
@@ -228,6 +306,16 @@ class CppFunctionNumbaType(nb_types.Callable):
         self._impl_keys[args] = ol
         self._arg_set_matched = numba_arg_convertor(args)
 
+        # objects that C++ takes by value need the 'byval' attribute on the
+        # pointer that Numba holds, b/c the ABI passes them in memory
+        offset = 1 if self._is_method else 0  # the 'this' pointer
+        params = cpp_parameter_types(ol._func.__doc__)
+        byval_args = set()
+        if params is not None and len(params) == len(ol.sig.args):
+            for i, argtype in enumerate(ol.sig.args):
+                if is_byval_object_arg(argtype, params[i]):
+                    byval_args.add(i + offset)
+
         @nb_iutils.lower_builtin(ol, *args)
         def lower_external_call(
             context,
@@ -237,11 +325,22 @@ class CppFunctionNumbaType(nb_types.Callable):
             ty=nb_types.ExternalFunctionPointer(extsig, ol.get_pointer),
             pyval=self._func,
             is_method=self._is_method,
+            byval_args=byval_args,
         ):
-            ptrty = context.get_function_pointer_type(ty)
             ptrval = context.add_dynamic_addr(
                 builder, ty.get_pointer(pyval), info=str(pyval)
             )
+
+            if byval_args:
+                fnty = ir.FunctionType(
+                    context.get_value_type(sig.return_type), [a.type for a in args]
+                )
+                fptr = builder.bitcast(ptrval, ir.PointerType(fnty))
+                return builder.call(
+                    fptr, args, arg_attrs={i: ("byval",) for i in byval_args}
+                )
+
+            ptrty = context.get_function_pointer_type(ty)
             fptr = builder.bitcast(ptrval, ptrty)
             return context.call_function_pointer(builder, fptr, args)
 
