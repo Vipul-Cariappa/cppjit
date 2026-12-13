@@ -187,6 +187,7 @@ acquireOrCreateInterpreter(const InterOpPaths& Paths) {
   expandOriginInInterpreterArgs();
 
   std::vector<const char*> args = {"-std=c++17"};
+  args.push_back("-O3");
 #if !(defined(__arm64__) && defined(__APPLE__))
   // apple silicon clang rejects -march=native
   args.push_back("-march=native");
