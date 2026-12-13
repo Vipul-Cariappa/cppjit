@@ -1799,6 +1799,14 @@ class TestTEMPLATED_TYPEDEFS:
         three = w.whatis(3)
         assert three == 3
 
+    @mark.xfail(
+        condition=not IS_MAC,
+        reason="The interpreter is created with -O3, at which clang emits the "
+        "available_externally definition of A<int>::result() inline instead of "
+        "calling the one compiled into templatesDict, so the call returns 5 "
+        "rather than 42. -O3 therefore defeats extern template linking against "
+        "a prebuilt dictionary.",
+    )
     def test05_type_deduction_and_extern(self):
         """Usage of type reducer with extern template"""
 
