@@ -393,9 +393,11 @@ class CppFunctionModel(nb_dm.models.PrimitiveModel):
 
 @nb_iutils.lower_constant(CppFunctionNumbaType)
 def constant_function_pointer(context, builder, ty, pyval):
-    # TODO: needs to exist for the proper flow, but why? The lowering of the
-    # actual overload is handled dynamically.
-    return
+    # The lowering of the actual overload is handled dynamically (see
+    # lower_external_call), so the constant itself is never used. It does need
+    # to be a value of the model's type, though: Numba stores it in a variable
+    # when e.g. a parfor hoists the global into its gufunc.
+    return ir.Constant(context.get_value_type(ty), None)
 
 
 #

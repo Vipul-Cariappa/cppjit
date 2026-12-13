@@ -805,6 +805,34 @@ class TestNUMBA:
         assert go_fast(p) == 12.0
         assert go_fast(p) == cppjit.gbl.scaled_sum16(p, 0.5, 4)
 
+    def test17_parallel_loop_call(self):
+        """Numba-JITing of a parallel loop calling a free function"""
+
+        import cppjit
+        import numpy as np
+
+        cppjit.cppdef(r"""\
+        double numba_poly17(double x, double a, int n) {
+            double r = 0.;
+            for (int i = 0; i < n; ++i)
+                r += a * x + i;
+            return r;
+        }""")
+
+        A, N = 2.0, 3
+
+        @numba.jit(nopython=True, parallel=True)
+        def go_fast(x):
+            out = np.empty_like(x)
+            for i in numba.prange(x.size):
+                out[i] = cppjit.gbl.numba_poly17(x[i], A, N)
+            return out
+
+        x = np.linspace(0.5, 10.0, 16)
+        expected = np.array([cppjit.gbl.numba_poly17(v, A, N) for v in x])
+
+        assert np.allclose(go_fast(x), expected)
+
 
 @mark.skipif(has_numba == False, reason="numba not found")
 class TestNUMBA_DOC:
