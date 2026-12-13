@@ -19,14 +19,48 @@ set(CPPINTEROP_SOURCE_DIR "" CACHE PATH
 
 # The full Development component requires libpython, which manylinux
 # images do not ship and extension modules do not need.
-set(Python_FIND_VIRTUALENV ONLY)
-find_package(Python COMPONENTS Interpreter Development.Module)
-if(NOT Python_FOUND)
+if(EMSCRIPTEN)
+    # Cross-compiling: the host interpreter only answers cmake-time queries.
+    # The headers to compile against are the wasm CPython in the emscripten
+    # prefix, and a side module needs no libpython at all -- it leaves the
+    # CPython symbols undefined for the main module that embeds the
+    # interpreter to resolve at load time.
     set(Python_FIND_VIRTUALENV STANDARD)
+    find_package(Python COMPONENTS Interpreter REQUIRED)
+    set(CPPJIT_WASM_PYTHON_INCLUDE_DIR "" CACHE PATH
+        "Include directory of the wasm CPython to compile against; searched under CMAKE_PREFIX_PATH when empty")
+    if(NOT CPPJIT_WASM_PYTHON_INCLUDE_DIR)
+        foreach(_prefix IN LISTS CMAKE_PREFIX_PATH CMAKE_FIND_ROOT_PATH CMAKE_SYSTEM_PREFIX_PATH)
+            file(GLOB _candidates "${_prefix}/include/python3.*")
+            foreach(_candidate IN LISTS _candidates)
+                if(EXISTS "${_candidate}/Python.h")
+                    set(CPPJIT_WASM_PYTHON_INCLUDE_DIR "${_candidate}")
+                    break()
+                endif()
+            endforeach()
+            if(CPPJIT_WASM_PYTHON_INCLUDE_DIR)
+                break()
+            endif()
+        endforeach()
+    endif()
+    if(NOT CPPJIT_WASM_PYTHON_INCLUDE_DIR)
+        message(FATAL_ERROR
+            "No wasm CPython headers found. Install a python package for "
+            "emscripten-wasm32 into a prefix on CMAKE_PREFIX_PATH, or pass "
+            "-DCPPJIT_WASM_PYTHON_INCLUDE_DIR=<prefix>/include/python3.x")
+    endif()
+    message(STATUS "Wasm CPython headers: ${CPPJIT_WASM_PYTHON_INCLUDE_DIR}")
+    set(Python_INCLUDE_DIRS "${CPPJIT_WASM_PYTHON_INCLUDE_DIR}")
+else()
+    set(Python_FIND_VIRTUALENV ONLY)
     find_package(Python COMPONENTS Interpreter Development.Module)
-endif()
-if(NOT Python_Development.Module_FOUND)
-    message(FATAL_ERROR "Python development headers not found")
+    if(NOT Python_FOUND)
+        set(Python_FIND_VIRTUALENV STANDARD)
+        find_package(Python COMPONENTS Interpreter Development.Module)
+    endif()
+    if(NOT Python_Development.Module_FOUND)
+        message(FATAL_ERROR "Python development headers not found")
+    endif()
 endif()
 
 # The LLVM range the pinned CppInterOp supports. Update it with the tag.
@@ -64,6 +98,14 @@ set(INTEROP_SOURCES
     src/interop/cppinterop_dispatch.cxx
 )
 
+if(EMSCRIPTEN)
+    # The emscripten CMake platform module declares no shared-library support,
+    # so a SHARED target would silently become a static archive. Emscripten
+    # does have shared libraries: they are SIDE_MODULE wasm files. Set this
+    # immediately before the target; find_package() calls in between can put
+    # the property back.
+    set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS TRUE)
+endif()
 add_library(cppjit SHARED ${CPYRT_SOURCES} ${INTEROP_SOURCES})
 if(TARGET CppInterOp)
     add_dependencies(cppjit CppInterOp)
@@ -94,6 +136,18 @@ target_include_directories(cppjit PRIVATE
 target_compile_options(cppjit PRIVATE
     -Wall -Wno-strict-aliasing -Wno-register
 )
+
+if(EMSCRIPTEN)
+    # libcppjit.so becomes a wasm side module the kernel's CPython dlopens
+    # through ctypes. Its libpython symbols stay undefined on purpose: the
+    # main module already carries them. The exception model has to match the
+    # one CppInterOp and the kernel were built with, or the tables do not
+    # line up.
+    set(CPPJIT_WASM_FLAGS -fPIC -fwasm-exceptions)
+    target_compile_options(cppjit PRIVATE ${CPPJIT_WASM_FLAGS})
+    target_link_options(cppjit PRIVATE ${CPPJIT_WASM_FLAGS} -sSIDE_MODULE=1)
+    set_target_properties(cppjit PROPERTIES SUFFIX ".so")
+endif()
 
 if(CMAKE_COMPILER_IS_GNUCXX)
     target_link_options(cppjit PRIVATE -Wl,-Bsymbolic-functions)
