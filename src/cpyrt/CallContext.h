@@ -50,6 +50,13 @@ struct CallContext {
     kUseStrict = 0x040000,      // if method applies strict memory policy
   };
 
+  // Set when a C++ exception that escaped an executed call was translated
+  // into a Python exception (see CPPMethod::ExecuteFast). Callers that try
+  // several candidates in turn (TemplateProxy) reset it before an attempt, to
+  // tell "this candidate did not match" apart from "this candidate matched
+  // and its call threw"; the latter has to be reported unchanged.
+  static bool& CppExceptionRaised();
+
   // Policies about memory handling and signal safety
   static bool SetGlobalPolicy(ECallFlags e, bool enabled);
 

@@ -464,6 +464,7 @@ static inline PyObject* CallMethodImp(TemplateProxy* pytmpl, PyObject*& pymeth,
   PyObject* result;
   if (!impOK && CPPOverload_Check(pymeth))
     ((CPPOverload*)pymeth)->fFlags |= CallContext::kNoImplicit;
+  CallContext::CppExceptionRaised() = false;
   ApplyTemplateFlags(pytmpl, pymeth);
   bool isNS =
       (((CPPScope*)pytmpl->fTI->fPyClass)->fFlags & CPPScope::kIsNamespace);
@@ -538,6 +539,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
 
     if (ol != nullptr) {
       ApplyTemplateFlags(pytmpl, (PyObject*)ol);
+      CallContext::CppExceptionRaised() = false;
       if (!pytmpl->fSelf || pytmpl->fSelf == Py_None) {
         result = cpyrt_tp_call((PyObject*)ol, args, nargsf, kwds);
       } else {
@@ -552,10 +554,13 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
     }
   }
 
-  // container for collecting errors
+  // Container for collecting errors. An error that comes from a C++ exception
+  // thrown by a call that did resolve is collected as such: it is not a
+  // failure to match this candidate, and is reported unchanged rather than
+  // folded into the overload resolution report (see SetDetailedException).
   std::vector<Utility::PyError_t> errors;
   if (ol)
-    Utility::FetchError(errors);
+    Utility::FetchError(errors, CallContext::CppExceptionRaised());
 
   // case 1: explicit template previously selected through subscript
   if (pytmpl->fTemplateArgs) {
@@ -581,16 +586,17 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
         Py_DECREF(pyfullname);
         TPPCALL_RETURN;
       }
-      Utility::FetchError(errors);
+      Utility::FetchError(errors, CallContext::CppExceptionRaised());
     } else if (pymeth && PyCallable_Check(pymeth)) {
       // something different (user provided?)
+      CallContext::CppExceptionRaised() = false;
       result = cpyrt_PyObject_Call(pymeth, args, nargsf, kwds);
       Py_DECREF(pymeth);
       if (result) {
         Py_DECREF(pyfullname);
         TPPCALL_RETURN;
       }
-      Utility::FetchError(errors);
+      Utility::FetchError(errors, CallContext::CppExceptionRaised());
     } else if (!pymeth)
       PyErr_Clear();
 
@@ -610,7 +616,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
 
     // no drop through if failed (if implicit was desired, don't provide
     // template args)
-    Utility::FetchError(errors);
+    Utility::FetchError(errors, CallContext::CppExceptionRaised());
     PyObject* topmsg = PyUnicode_FromFormat(
         "Could not find \"%s\" (set cppjit.set_debug() for C++ errors):",
         PyUnicode_AsUTF8(pyfullname));
@@ -633,7 +639,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
     if (result)
       TPPCALL_RETURN;
   }
-  Utility::FetchError(errors);
+  Utility::FetchError(errors, CallContext::CppExceptionRaised());
 
   // error reporting is fraud, given the numerous steps taken, but more
   // details seems better

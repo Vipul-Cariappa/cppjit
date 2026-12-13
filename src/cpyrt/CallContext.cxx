@@ -11,6 +11,12 @@ uint32_t& cpyrt::CallContext::GlobalPolicyFlags() {
 }
 
 //-----------------------------------------------------------------------------
+bool& cpyrt::CallContext::CppExceptionRaised() {
+  thread_local bool raised = false;
+  return raised;
+}
+
+//-----------------------------------------------------------------------------
 void cpyrt::CallContext::AddTemporary(PyObject* pyobj) {
   if (pyobj) {
     if (!fTemps)

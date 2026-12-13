@@ -1819,3 +1819,23 @@ class TestREGRESSION:
         # the same exception is catchable through its (offset) base class
         with raises(cppjit.gbl.std.runtime_error):
             ns.thrower()
+
+    def test59_exception_from_template_instantiation(self):
+        """An exception from a template call is not a resolution failure"""
+
+        import cppjit
+
+        cppjit.cppdef(r"""\
+        namespace ExcFromTemplate {
+            template<class T> T thrower(T t) {
+                throw std::invalid_argument("template boom");
+                return t;
+            }
+        }""")
+
+        ns = cppjit.gbl.ExcFromTemplate
+
+        with raises(cppjit.gbl.std.invalid_argument) as excinfo:
+            ns.thrower(1)
+        assert excinfo.value.what() == "template boom"
+        assert "resolution failed" not in str(excinfo.value).lower()

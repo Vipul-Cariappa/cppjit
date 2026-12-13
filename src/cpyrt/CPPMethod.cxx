@@ -127,6 +127,7 @@ inline PyObject* cpyrt::CPPMethod::ExecuteFast(void* self, ptrdiff_t offset,
         interop::GetFullScope("std::exception");
 
     ctxt->fFlags |= CallContext::kCppException;
+    CallContext::CppExceptionRaised() = true;
 
     PyObject* pyexc_type = nullptr;
     PyObject* pyexc_obj = nullptr;
@@ -200,6 +201,7 @@ inline PyObject* cpyrt::CPPMethod::ExecuteFast(void* self, ptrdiff_t offset,
   } catch (...) {
     // don't set the kCppException flag here, as there is basically no useful
     // extra information to be had and caller has to catch Exception either way
+    CallContext::CppExceptionRaised() = true;
     PyErr_SetString(PyExc_Exception, "unhandled, unknown C++ exception");
     result = nullptr;
   }
