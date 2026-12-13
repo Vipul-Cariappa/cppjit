@@ -38,3 +38,5 @@ MODULE.bazel.lock
 .idea/
 .vscode/
 .DS_Store
+tmp/
+compile_commands.json
