@@ -90,8 +90,12 @@ def cpp2numba(val):
 
 
 _numba2cpp = dict()
+# several C++ spellings can share one Numba type (long/long long/int64_t on
+# LP64, say); keep them all for matching against a declaration
+_numba2cpp_all = dict()
 for key, value in _cpp2numba.items():
     _numba2cpp[value] = key
+    _numba2cpp_all.setdefault(value, []).append(key)
 # prefer "int" in the case of intc over "int32_t"
 _numba2cpp[nb_types.intc] = "int"
 
@@ -188,6 +192,52 @@ def cpp_parameter_types(decl):
     if len(params) == 1 and params[0] in ("", "void"):
         return []
     return params
+
+
+def check_array_pointer_arg(nbtype, param, func):
+    """Can a Numba array be handed to C++ parameter declaration 'param'?
+
+    Only a raw pointer to the array's element type works: C++ then reads the
+    buffer in place. Any other parameter type (a std::vector, a reference, an
+    object) would receive the Numba array struct, which is not what it expects,
+    so refuse to compile the call rather than compute garbage.
+    """
+
+    what = "argument of type '%s' to %s" % (nbtype, func)
+
+    if param is None:
+        raise nb_errors.TypingError(
+            "can not determine the C++ parameter type for %s; "
+            "arrays can only be passed to a raw pointer parameter" % what
+        )
+
+    # strip 'const' and the (optional) parameter name: "const double * x" -> "double *"
+    decl = param.replace("const", " ").strip()
+    named = re.match(r"^(.*\*)\s*\w*\s*$", decl)
+    if named:
+        decl = named.group(1).strip()
+    if not decl.endswith("*") or decl.count("*") != 1:
+        raise nb_errors.TypingError(
+            "C++ parameter '%s' does not take a raw pointer, so it can not "
+            "receive %s; pass a cppjit container proxy instead" % (param, what)
+        )
+
+    try:
+        expected = _numba2cpp[nbtype.dtype]
+        spellings = _numba2cpp_all[nbtype.dtype]
+    except KeyError:
+        raise nb_errors.TypingError("no C++ element type for %s" % what)
+
+    if decl[:-1].split() not in [s.split() for s in spellings]:
+        raise nb_errors.TypingError(
+            "C++ parameter '%s' does not match %s (expected '%s *')"
+            % (param, what, expected)
+        )
+
+    if nbtype.layout not in ("C", "F"):
+        raise nb_errors.TypingError(
+            "%s is not contiguous, so it has no buffer to pass to C++" % what
+        )
 
 
 def is_byval_object_arg(nbtype, param):
@@ -311,11 +361,24 @@ class CppFunctionNumbaType(nb_types.Callable):
         # pointer that Numba holds, b/c the ABI passes them in memory
         offset = 1 if self._is_method else 0  # the 'this' pointer
         params = cpp_parameter_types(ol._func.__doc__)
+        have_params = params is not None and len(params) == len(ol.sig.args)
         byval_args = set()
-        if params is not None and len(params) == len(ol.sig.args):
+        if have_params:
             for i, argtype in enumerate(ol.sig.args):
                 if is_byval_object_arg(argtype, params[i]):
                     byval_args.add(i + offset)
+
+        # Numba arrays: C++ sees a raw pointer to the buffer, never the Numba
+        # array struct. Anything else would be handed the struct's first word
+        # (the meminfo) as the argument, which silently corrupts memory.
+        array_args = dict()
+        for i, argtype in enumerate(ol.sig.args):
+            if not isinstance(argtype, nb_types.Array):
+                continue
+            check_array_pointer_arg(
+                argtype, params[i] if have_params else None, self._func
+            )
+            array_args[i + offset] = argtype
 
         @nb_iutils.lower_builtin(ol, *args)
         def lower_external_call(
@@ -327,12 +390,19 @@ class CppFunctionNumbaType(nb_types.Callable):
             pyval=self._func,
             is_method=self._is_method,
             byval_args=byval_args,
+            array_args=array_args,
         ):
             ptrval = context.add_dynamic_addr(
                 builder, ty.get_pointer(pyval), info=str(pyval)
             )
 
-            if byval_args:
+            if array_args:
+                args = list(args)
+                for i, aty in array_args.items():
+                    ary = context.make_array(aty)(context, builder, value=args[i])
+                    args[i] = ary.data
+
+            if byval_args or array_args:
                 fnty = ir.FunctionType(
                     context.get_value_type(sig.return_type), [a.type for a in args]
                 )

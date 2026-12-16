@@ -885,6 +885,62 @@ class TestNUMBA:
         assert read_mappable(d) == 42
         assert call_methods(d, 1) == 42 + 2.0
 
+    def test19_array_to_raw_pointer(self):
+        """A NumPy array passed to a C++ raw pointer parameter is the buffer itself"""
+
+        import cppjit
+        import numpy as np
+
+        cppjit.cppdef(r"""\
+        namespace NumbaTest19 {
+            void bump19(double* x, int n, double by) {
+                for (int i = 0; i < n; ++i) x[i] += by;
+            }
+            double sum19(const double* x, int n) {
+                double s = 0.;
+                for (int i = 0; i < n; ++i) s += x[i];
+                return s;
+            }
+            double by_value19(std::vector<double> v) { return v.size(); }
+        }""")
+
+        ns = cppjit.gbl.NumbaTest19
+
+        @numba.njit()
+        def bump(x, by):
+            ns.bump19(x, x.shape[0], by)
+            return ns.sum19(x, x.shape[0])
+
+        x = np.array([1.0, 2.0, 3.0])
+        # the C++ side must see (and mutate) the array's own buffer
+        assert bump(x, 1.0) == 9.0
+        assert (x == np.array([2.0, 3.0, 4.0])).all()
+
+        # a parameter that is not a raw pointer can not take the Numba array
+        # struct; that must be a typing error, never a silent wrong answer
+        @numba.njit()
+        def by_value(x):
+            return ns.by_value19(x)
+
+        with raises(numba.core.errors.TypingError):
+            by_value(x)
+
+        # neither may a mismatched element type
+        @numba.njit()
+        def wrong_dtype(x):
+            return ns.sum19(x, x.shape[0])
+
+        with raises(numba.core.errors.TypingError):
+            wrong_dtype(np.array([1, 2, 3], dtype=np.int32))
+
+        # nor a non-contiguous array
+        @numba.njit()
+        def strided(x):
+            return ns.sum19(x, x.shape[0])
+
+        with raises(numba.core.errors.TypingError):
+            strided(np.arange(6, dtype=np.float64)[::2])
+
 
 @mark.skipif(has_numba == False, reason="numba not found")
 class TestNUMBA_DOC:
