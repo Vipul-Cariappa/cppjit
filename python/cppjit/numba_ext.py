@@ -273,6 +273,46 @@ def is_byval_object_arg(nbtype, param):
         return False
 
 
+def _is_trivially_copyable(scope):
+    try:
+        cppjit.include("type_traits")
+        return bool(cppjit.gbl.std.is_trivially_copyable[scope.__cpp_name__].value)
+    except Exception:
+        return False
+
+
+def check_object_value_arg(nbtype, param, func):
+    """Refuse a by-value object argument the ABI would pass in registers.
+
+    Numba only ever has a pointer to the C++ object. That is the right
+    argument when the ABI passes the object in memory: either because it is
+    large (then the pointer carries 'byval', see is_byval_object_arg) or
+    because it is not trivially copyable. A small trivially copyable object,
+    though, travels in registers, and handing over the pointer instead would
+    make C++ read the address as the object's contents, silently.
+    """
+
+    if not isinstance(nbtype, CppClassNumbaType):
+        return
+    if nbtype.get_qualifier() != Qualified.default:
+        return
+    if param is None or "&" in param or "*" in param:
+        return
+
+    scope = nbtype.get_scope()
+    try:
+        size = cppjit.sizeof(scope)
+    except Exception:
+        return
+
+    if size <= 16 and _is_trivially_copyable(scope):
+        raise nb_errors.TypingError(
+            "C++ parameter '%s' of %s takes a small, trivially copyable object "
+            "by value, which the ABI passes in registers; that is not supported "
+            "from nopython mode. Declare the parameter as a reference." % (param, func)
+        )
+
+
 # TODO: looks like Numba treats unsigned types as signed when lowering,
 # which seems to work as they're just reinterpret_casts
 _cpp2ir = {
@@ -373,6 +413,8 @@ class CppFunctionNumbaType(nb_types.Callable):
             for i, argtype in enumerate(ol.sig.args):
                 if is_byval_object_arg(argtype, params[i]):
                     byval_args.add(i + offset)
+                else:
+                    check_object_value_arg(argtype, params[i], self._func)
 
         # Numba arrays: C++ sees a raw pointer to the buffer, never the Numba
         # array struct. Anything else would be handed the struct's first word

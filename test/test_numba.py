@@ -979,6 +979,41 @@ class TestNUMBA:
         run(ns.Stepper20(), ns.Rate20(2.0), state, 0.5, 4)
         assert state.v == 4.0
 
+    def test21_small_object_by_value_is_refused(self):
+        """A by-value object the ABI passes in registers must not be miscompiled"""
+
+        import cppjit
+
+        cppjit.cppdef(r"""\
+        namespace NumbaTest21 {
+            struct Small21 {
+                double k;
+                Small21(double k) : k(k) {}
+                double get() const { return k; }
+            };
+            double use21(Small21 s) { return s.get(); }
+            double use21_ref(const Small21& s) { return s.get(); }
+        }""")
+
+        ns = cppjit.gbl.NumbaTest21
+        s = ns.Small21(3.0)
+
+        # Numba only has a pointer to the object; a small trivially copyable
+        # object travels in registers, so the pointer is not a valid argument
+        @numba.njit()
+        def by_value(s):
+            return ns.use21(s)
+
+        with raises(numba.core.errors.TypingError):
+            by_value(s)
+
+        # by reference, the pointer is exactly what C++ wants
+        @numba.njit()
+        def by_ref(s):
+            return ns.use21_ref(s)
+
+        assert by_ref(s) == 3.0
+
 
 @mark.skipif(has_numba == False, reason="numba not found")
 class TestNUMBA_DOC:
