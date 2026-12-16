@@ -5,6 +5,7 @@ import re
 import numba
 import numba.core.cgutils as nb_cgu
 import numba.core.datamodel as nb_dm
+import numba.core.errors as nb_errors
 import numba.core.imputils as nb_iutils
 import numba.core.registry as nb_reg
 import numba.core.types as nb_types
@@ -403,14 +404,51 @@ def constant_function_pointer(context, builder, ty, pyval):
 #
 # C++ method / data member -> Numba
 #
+def _opaque_storage_type(cpptype):
+    """A Numba stand-in for a C++ type that has no Numba equivalent.
+
+    The stand-in is a tuple of bytes of the same size as the C++ type, so that
+    a struct model built from it reserves the right amount of storage and the
+    members that *do* map keep their positions. It is never loaded: data member
+    access goes through the recorded offsets (see ImplClassModel.get).
+    """
+
+    try:
+        size = cppjit.sizeof(cpptype)
+    except Exception:
+        size = 0
+    return nb_types.UniTuple(nb_types.uint8, max(1, size))
+
+
 class CppDataMemberInfo(object):
-    __slots__ = ["f_name", "f_offset", "f_nbtype", "f_irtype"]
+    __slots__ = ["f_name", "f_offset", "f_cpptype", "f_nbtype", "f_irtype", "f_opaque"]
 
     def __init__(self, name, offset, cpptype):
         self.f_name = name
         self.f_offset = offset
-        self.f_nbtype = cpp2numba(cpptype)
-        self.f_irtype = cpp2ir(cpptype)
+        self.f_cpptype = cpptype
+
+        # A data member of a type that Numba does not know about must not make
+        # the whole class unusable: the class' methods, and its other data
+        # members, can still be perfectly callable/readable from nopython mode.
+        # Such a member is kept as opaque storage; reading it raises a typing
+        # error (see CppClassFieldResolver).
+        try:
+            nbtype = cpp2numba(cpptype)
+        except Exception:
+            nbtype = None
+        try:
+            irtype = cpp2ir(cpptype)
+        except Exception:
+            irtype = None
+
+        self.f_opaque = nbtype is None or irtype is None
+        if self.f_opaque:
+            self.f_nbtype = _opaque_storage_type(cpptype)
+            self.f_irtype = None
+        else:
+            self.f_nbtype = nbtype
+            self.f_irtype = irtype
 
 
 #
@@ -471,7 +509,14 @@ class CppClassFieldResolver(nb_tmpl.AttributeTemplate):
             f = typ._scope.__dict__[attr]
             if isinstance(f, cpp_types.DataMember):
                 ct = f.__cpp_reflex__(cpp_refl.TYPE)
-                ft = cpp2numba(ct)
+                try:
+                    ft = cpp2numba(ct)
+                except Exception:
+                    raise nb_errors.TypingError(
+                        "data member '%s' of %s has type '%s', which has no Numba "
+                        "equivalent; it can not be read in nopython mode"
+                        % (attr, typ.name, ct)
+                    )
         except AttributeError:
             pass
 
@@ -606,173 +651,180 @@ def typeof_scope(val, c, q=Qualified.default):
 
     scope_numbatypes[q][val] = cnt
 
-    # declare data members to Numba
-    data_members = list()
-    member_methods = dict()
+    # If anything below fails the scope must not stay half-registered in the
+    # cache: a later lookup would hand out a type that has no data model.
+    try:
+        # declare data members to Numba
+        data_members = list()
+        member_methods = dict()
 
-    for name, field in val.__dict__.items():
-        if isinstance(field, cpp_types.DataMember):
-            data_members.append(
-                CppDataMemberInfo(
-                    name,
-                    field.__cpp_reflex__(cpp_refl.OFFSET),
-                    field.__cpp_reflex__(cpp_refl.TYPE),
+        for name, field in val.__dict__.items():
+            if isinstance(field, cpp_types.DataMember):
+                data_members.append(
+                    CppDataMemberInfo(
+                        name,
+                        field.__cpp_reflex__(cpp_refl.OFFSET),
+                        field.__cpp_reflex__(cpp_refl.TYPE),
+                    )
                 )
-            )
-        elif isinstance(field, cpp_types.Function):
-            member_methods[name] = field.__cpp_reflex__(cpp_refl.RETURN_TYPE)
+            elif isinstance(field, cpp_types.Function):
+                member_methods[name] = field.__cpp_reflex__(cpp_refl.RETURN_TYPE)
 
-    # TODO: this refresh is needed b/c the scope type is registered as a
-    # callable after the tracing started; no idea of the side-effects ...
-    nb_reg.cpu_target.typing_context.refresh()
+        # TODO: this refresh is needed b/c the scope type is registered as a
+        # callable after the tracing started; no idea of the side-effects ...
+        nb_reg.cpu_target.typing_context.refresh()
 
-    # create a model description for Numba
-    if q == Qualified.default:
+        # create a model description for Numba
+        if q == Qualified.default:
 
-        @nb_ext.register_model(ImplClassType)
-        class ImplClassModel(nb_dm.models.StructModel):
-            def __init__(self, dmm, fe_type):
+            @nb_ext.register_model(ImplClassType)
+            class ImplClassModel(nb_dm.models.StructModel):
+                def __init__(self, dmm, fe_type):
+                    self._data_members = data_members
+                    self._member_methods = member_methods
+
+                    # TODO: eventually we need not derive from StructModel
+                    members = [(dmi.f_name, dmi.f_nbtype) for dmi in data_members]
+                    nb_dm.models.StructModel.__init__(self, dmm, fe_type, members)
+
+                # proxies are always accessed by pointer, which are not composites
+                def traverse(self, builder):
+                    return []
+
+                def traverse_models(self):
+                    return []
+
+                def traverse_types(self):
+                    return [self._fe_type]  # from StructModel
+
+                # data: representation used when storing into containers (e.g. arrays).
+                # TODO ...
+
+                # value: representation inside function body. Maybe stored in stack.
+                #        The representation here are flexible.
+                def get_value_type(self):
+                    # the C++ object, b/c through a proxy, is always accessed by pointer; it is
+                    # represented as a pointer to POD to allow indexing by Numba for data member
+                    # type checking, but the address offsetting for loading data member values is
+                    # independent (see get(), below), so the exact layout need not match a POD
+
+                    # TODO: this doesn't work for real PODs, b/c those are unpacked into their elements
+                    # and passed through registers
+                    return ir.PointerType(super(ImplClassModel, self).get_value_type())
+
+                # argument: representation used for function argument. Needs to be builtin type,
+                #           but unlike other Numba composites, C++ proxies are not flattened.
+                def get_argument_type(self):
+                    return self.get_value_type()
+
+                def as_argument(self, builder, value):
+                    return value
+
+                def from_argument(self, builder, value):
+                    return value
+
+                # return: representation used for return argument.
+                # TODO ...
+
+                # access to public data members
+                def get(self, builder, val, pos):
+                    """Get a field at the given position/field name"""
+
+                    if isinstance(pos, str):
+                        pos = self.get_field_position(pos)
+
+                    dmi = self._data_members[pos]
+
+                    llval = builder.bitcast(val, ir_byteptr)
+                    pfc = builder.gep(llval, [ir.Constant(ir_intptr_t, dmi.f_offset)])
+                    pf = builder.bitcast(pfc, ir.PointerType(dmi.f_irtype))
+
+                    return builder.load(pf)
+
+        elif q == Qualified.value:
+            if val.__cpp_reflex__(cpp_refl.IS_AGGREGATE):
+
+                @nb_ext.register_model(ImplClassType)
+                class ImplClassModel(ImplAggregateValueModel):
+                    pass
+            else:
+
+                @nb_ext.register_model(ImplClassType)
+                class ImplClassModel(ImplClassValueModel):
+                    pass
+
+            def init(self, dmm, fe_type, sz=cppjit.sizeof(val)):
                 self._data_members = data_members
                 self._member_methods = member_methods
+                self._sizeof = sz
 
-                # TODO: eventually we need not derive from StructModel
+                # TODO: this code exists purely to be able to use the indexing and hierarchy
+                # of the base class StructModel, which isn't much of a reason
                 members = [(dmi.f_name, dmi.f_nbtype) for dmi in data_members]
                 nb_dm.models.StructModel.__init__(self, dmm, fe_type, members)
 
-            # proxies are always accessed by pointer, which are not composites
-            def traverse(self, builder):
-                return []
+            ImplClassModel.__init__ = init
 
-            def traverse_models(self):
-                return []
-
-            def traverse_types(self):
-                return [self._fe_type]  # from StructModel
-
-            # data: representation used when storing into containers (e.g. arrays).
-            # TODO ...
-
-            # value: representation inside function body. Maybe stored in stack.
-            #        The representation here are flexible.
-            def get_value_type(self):
-                # the C++ object, b/c through a proxy, is always accessed by pointer; it is
-                # represented as a pointer to POD to allow indexing by Numba for data member
-                # type checking, but the address offsetting for loading data member values is
-                # independent (see get(), below), so the exact layout need not match a POD
-
-                # TODO: this doesn't work for real PODs, b/c those are unpacked into their elements
-                # and passed through registers
-                return ir.PointerType(super(ImplClassModel, self).get_value_type())
-
-            # argument: representation used for function argument. Needs to be builtin type,
-            #           but unlike other Numba composites, C++ proxies are not flattened.
-            def get_argument_type(self):
-                return self.get_value_type()
-
-            def as_argument(self, builder, value):
-                return value
-
-            def from_argument(self, builder, value):
-                return value
-
-            # return: representation used for return argument.
-            # TODO ...
-
-            # access to public data members
-            def get(self, builder, val, pos):
-                """Get a field at the given position/field name"""
-
-                if isinstance(pos, str):
-                    pos = self.get_field_position(pos)
-
-                dmi = self._data_members[pos]
-
-                llval = builder.bitcast(val, ir_byteptr)
-                pfc = builder.gep(llval, [ir.Constant(ir_intptr_t, dmi.f_offset)])
-                pf = builder.bitcast(pfc, ir.PointerType(dmi.f_irtype))
-
-                return builder.load(pf)
-
-    elif q == Qualified.value:
-        if val.__cpp_reflex__(cpp_refl.IS_AGGREGATE):
-
-            @nb_ext.register_model(ImplClassType)
-            class ImplClassModel(ImplAggregateValueModel):
-                pass
         else:
+            assert not "unknown qualified type"
 
-            @nb_ext.register_model(ImplClassType)
-            class ImplClassModel(ImplClassValueModel):
-                pass
+        # Python proxy unwrapping for arguments into the Numba trace
+        @nb_ext.unbox(ImplClassType)
+        def unbox_instance(typ, obj, c):
+            global cppjit_as_voidptr
 
-        def init(self, dmm, fe_type, sz=cppjit.sizeof(val)):
-            self._data_members = data_members
-            self._member_methods = member_methods
-            self._sizeof = sz
+            ptrty = ir.PointerType(ir.FunctionType(ir_voidptr, [ir_voidptr]))
+            ptrval = c.context.add_dynamic_addr(
+                c.builder, cppjit_as_voidptr, info="Instance_AsVoidPtr"
+            )
+            fp = c.builder.bitcast(ptrval, ptrty)
 
-            # TODO: this code exists purely to be able to use the indexing and hierarchy
-            # of the base class StructModel, which isn't much of a reason
-            members = [(dmi.f_name, dmi.f_nbtype) for dmi in data_members]
-            nb_dm.models.StructModel.__init__(self, dmm, fe_type, members)
+            vptr = c.context.call_function_pointer(c.builder, fp, [obj])
+            model = nb_dm.default_manager.lookup(typ)
+            pobj = c.builder.bitcast(vptr, model.get_argument_type())
 
-        ImplClassModel.__init__ = init
+            return nb_ext.NativeValue(pobj, is_error=None, cleanup=None)
 
-    else:
-        assert not "unknown qualified type"
+        def make_implclass(context, builder, typ, **kwargs):
+            return nb_cgu.create_struct_proxy(typ)(context, builder, **kwargs)
 
-    # Python proxy unwrapping for arguments into the Numba trace
-    @nb_ext.unbox(ImplClassType)
-    def unbox_instance(typ, obj, c):
-        global cppjit_as_voidptr
+        # C++ object to Python proxy wrapping for returns from Numba trace
+        @nb_ext.box(ImplClassType)
+        def box_instance(typ, val, c):
+            assert not "requires object model and passing of intact object, not memberwise copy"
 
-        ptrty = ir.PointerType(ir.FunctionType(ir_voidptr, [ir_voidptr]))
-        ptrval = c.context.add_dynamic_addr(
-            c.builder, cppjit_as_voidptr, info="Instance_AsVoidPtr"
-        )
-        fp = c.builder.bitcast(ptrval, ptrty)
+            global cppjit_from_voidptr
 
-        vptr = c.context.call_function_pointer(c.builder, fp, [obj])
-        model = nb_dm.default_manager.lookup(typ)
-        pobj = c.builder.bitcast(vptr, model.get_argument_type())
+            if isinstance(val, ir.Constant):
+                if val.constant == ir.Undefined:
+                    assert not "Value passed to instance boxing is undefined"
+                    return NULL  # noqa: F821
 
-        return nb_ext.NativeValue(pobj, is_error=None, cleanup=None)
+            implclass = make_implclass(c.context, c.builder, typ)
+            classobj = c.pyapi.unserialize(c.pyapi.serialize_object(cpp_types.Instance))
 
-    def make_implclass(context, builder, typ, **kwargs):
-        return nb_cgu.create_struct_proxy(typ)(context, builder, **kwargs)
+            box_list = []
 
-    # C++ object to Python proxy wrapping for returns from Numba trace
-    @nb_ext.box(ImplClassType)
-    def box_instance(typ, val, c):
-        assert not "requires object model and passing of intact object, not memberwise copy"
+            model = implclass._datamodel  # noqa: F841
+            cfr = CppClassFieldResolver(c.context)
 
-        global cppjit_from_voidptr
+            for i in typ._scope.__dict__:
+                if isinstance(cfr.generic_resolve(typ, i), nb_types.Type):
+                    box_list.append(
+                        c.box(cfr.generic_resolve(typ, i), getattr(implclass, i))
+                    )
 
-        if isinstance(val, ir.Constant):
-            if val.constant == ir.Undefined:
-                assert not "Value passed to instance boxing is undefined"
-                return NULL  # noqa: F821
+            box_res = c.pyapi.call_function_objargs(classobj, tuple(box_list))
+            # Required for nopython mode, numba nrt requres each member box call to decref
+            # since it steals the reference
+            for i in box_list:
+                c.pyapi.decref(i)
 
-        implclass = make_implclass(c.context, c.builder, typ)
-        classobj = c.pyapi.unserialize(c.pyapi.serialize_object(cpp_types.Instance))
+            return box_res
 
-        box_list = []
-
-        model = implclass._datamodel  # noqa: F841
-        cfr = CppClassFieldResolver(c.context)
-
-        for i in typ._scope.__dict__:
-            if isinstance(cfr.generic_resolve(typ, i), nb_types.Type):
-                box_list.append(
-                    c.box(cfr.generic_resolve(typ, i), getattr(implclass, i))
-                )
-
-        box_res = c.pyapi.call_function_objargs(classobj, tuple(box_list))
-        # Required for nopython mode, numba nrt requres each member box call to decref
-        # since it steals the reference
-        for i in box_list:
-            c.pyapi.decref(i)
-
-        return box_res
+    except Exception:
+        del scope_numbatypes[q][val]
+        raise
 
     return cnt
 

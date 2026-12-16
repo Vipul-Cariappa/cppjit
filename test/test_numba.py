@@ -833,6 +833,58 @@ class TestNUMBA:
 
         assert np.allclose(go_fast(x), expected)
 
+    def test18_unmappable_data_members(self):
+        """A data member with no Numba equivalent must not disable the class"""
+
+        import cppjit
+
+        cppjit.cppdef(r"""\
+        #include <array>
+        namespace NumbaTest18 {
+            struct Opaque18 { double a, b, c, d; };
+
+            struct Holder18 {
+                Opaque18 fOpaque;              // no Numba equivalent
+                std::array<double, 3> fArray;  // no Numba equivalent either
+                int64_t fField;                // this one maps
+
+                Holder18(int64_t i) : fOpaque{0., 0., 0., 0.}, fArray{1., 2., 3.}, fField(i) {}
+                int64_t get_field() const { return fField; }
+                double get_array(int i) const { return fArray[i]; }
+            };
+        }""")
+
+        d = cppjit.gbl.NumbaTest18.Holder18(42)
+
+        # methods remain callable from nopython mode
+        @numba.njit()
+        def call_methods(d, n):
+            total = 0.0
+            for _ in range(n):
+                total += d.get_field() + d.get_array(1)
+            return total
+
+        assert call_methods(d, 3) == 3 * (42 + 2.0)
+
+        # the data member that *does* map is still readable
+        @numba.njit()
+        def read_mappable(d):
+            return d.fField
+
+        assert read_mappable(d) == 42
+
+        # reading an unmappable one is a typing error, not a KeyError
+        @numba.njit()
+        def read_unmappable(d):
+            return d.fArray
+
+        with raises(numba.core.errors.TypingError):
+            read_unmappable(d)
+
+        # ... and that failure must not have poisoned the registration
+        assert read_mappable(d) == 42
+        assert call_methods(d, 1) == 42 + 2.0
+
 
 @mark.skipif(has_numba == False, reason="numba not found")
 class TestNUMBA_DOC:
