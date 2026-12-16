@@ -1,5 +1,6 @@
 """cppjit extensions for numba"""
 
+import operator
 import re
 
 import numba
@@ -644,6 +645,97 @@ class CppClassFieldResolver(nb_tmpl.AttributeTemplate):
             typ.__dict__[attr] = ft
 
         return ft
+
+
+#
+# C++ operator[] -> Numba getitem/setitem
+#
+def _resolve_subscript(typ, context=None):
+    """The CppFunctionNumbaType for operator[] of 'typ', or None.
+
+    The same instance is handed out every time (it is cached on the Numba
+    type), which is what lets the lowering find the overload that typing
+    resolved.
+    """
+
+    if not isinstance(typ, CppClassNumbaType):
+        return None
+    return CppClassFieldResolver(context).generic_resolve(typ, "__getitem__")
+
+
+def _subscript_signature(ft, idxtype):
+    """The (this, index) signature operator[] was registered under."""
+
+    args = (nb_types.voidptr, idxtype)
+    return nb_typing.Signature(
+        return_type=ft._impl_keys[args].sig.return_type, args=args, recvr=None
+    )
+
+
+def _lower_subscript(context, builder, objtype, idxtype, obj, idx):
+    """Call operator[]; returns the (pointer-typed) reference it yields."""
+
+    ft = _resolve_subscript(objtype)
+    msig = _subscript_signature(ft, idxtype)
+    impl = context.get_function(ft, msig)
+    return impl(builder, [builder.bitcast(obj, ir_voidptr), idx]), msig.return_type
+
+
+@nb_tmpl.infer_global(operator.getitem)
+class CppClassGetItem(nb_tmpl.AbstractTemplate):
+    def generic(self, args, kws):
+        if kws or len(args) != 2:
+            return None
+
+        objtype, idxtype = args
+        ft = _resolve_subscript(objtype, self.context)
+        if ft is None:
+            return None
+
+        ret = ft.get_call_type(self.context, (idxtype,), {}).return_type
+        if isinstance(ret, nb_types.CPointer):
+            # operator[] commonly returns a reference; hand back the value
+            ret = ret.dtype
+        return nb_typing.Signature(return_type=ret, args=args, recvr=None)
+
+
+@nb_iutils.lower_builtin(operator.getitem, CppClassNumbaType, nb_types.Any)
+def cppclass_getitem_impl(context, builder, sig, args):
+    objtype, idxtype = sig.args
+    res, retty = _lower_subscript(context, builder, objtype, idxtype, args[0], args[1])
+    if isinstance(retty, nb_types.CPointer):
+        res = builder.load(res)
+    return nb_iutils.impl_ret_untracked(context, builder, sig.return_type, res)
+
+
+@nb_tmpl.infer_global(operator.setitem)
+class CppClassSetItem(nb_tmpl.AbstractTemplate):
+    def generic(self, args, kws):
+        if kws or len(args) != 3:
+            return None
+
+        objtype, idxtype, valtype = args
+        ft = _resolve_subscript(objtype, self.context)
+        if ft is None:
+            return None
+
+        ret = ft.get_call_type(self.context, (idxtype,), {}).return_type
+        if not isinstance(ret, nb_types.CPointer):
+            # without a reference there is nothing to assign through
+            return None
+        return nb_typing.Signature(
+            return_type=nb_types.void, args=(objtype, idxtype, ret.dtype), recvr=None
+        )
+
+
+@nb_iutils.lower_builtin(
+    operator.setitem, CppClassNumbaType, nb_types.Any, nb_types.Any
+)
+def cppclass_setitem_impl(context, builder, sig, args):
+    objtype, idxtype, valtype = sig.args
+    ptr, _ = _lower_subscript(context, builder, objtype, idxtype, args[0], args[1])
+    builder.store(args[2], ptr)
+    return context.get_dummy_value()
 
 
 @nb_iutils.lower_getattr_generic(CppClassNumbaType)

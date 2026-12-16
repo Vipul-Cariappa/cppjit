@@ -1014,6 +1014,47 @@ class TestNUMBA:
 
         assert by_ref(s) == 3.0
 
+    def test22_operator_subscript(self):
+        """Numba-JITing of operator[] on a C++ object"""
+
+        import cppjit
+
+        cppjit.cppdef(r"""\
+        namespace NumbaTest22 {
+            struct Row22 {
+                double v[4];
+                Row22() : v{1., 2., 3., 4.} {}
+                double& operator[](int i) { return v[i]; }
+            };
+        }""")
+
+        r = cppjit.gbl.NumbaTest22.Row22()
+
+        @numba.njit()
+        def total(r, n):
+            s = 0.0
+            for i in range(n):
+                s += r[i]
+            return s
+
+        assert total(r, 4) == 10.0
+
+        # operator[] returns a reference, so assignment goes through it
+        @numba.njit()
+        def scale(r, n, f):
+            for i in range(n):
+                r[i] = r[i] * f
+
+        scale(r, 4, 2.0)
+        assert total(r, 4) == 20.0
+        assert r[3] == 8.0
+
+        # the same, on a std::array proxy
+        state = cppjit.gbl.std.array[cppjit.gbl.double, 3]([1.0, 2.0, 3.0])
+        assert total(state, 3) == 6.0
+        scale(state, 3, 3.0)
+        assert list(state) == [3.0, 6.0, 9.0]
+
 
 @mark.skipif(has_numba == False, reason="numba not found")
 class TestNUMBA_DOC:
