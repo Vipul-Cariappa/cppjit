@@ -812,15 +812,18 @@ static PyObject* tpp_overload(TemplateProxy* pytmpl, PyObject* args) {
   std::string proto;
   std::vector<interop::TCppMethod_t> ambiguous_candidates;
 
+  // The already instantiated overloads are only consulted if the signature can
+  // not be resolved against the template itself. They can not be trusted to be
+  // searched first: CompareMethodArgType() does not actually compare anything
+  // yet, so FindOverload() hands back whichever instantiation happens to be
+  // cached, whatever was asked for.
+  const char* cache_sig = nullptr;
+  PyObject* cache_tuple = nullptr;
+
   if (PyArg_ParseTuple(args, const_cast<char*>("s|i:__overload__"), &sigarg,
                        &want_const)) {
     want_const = PyTuple_GET_SIZE(args) == 1 ? -1 : want_const;
-
-    // check existing overloads in order
-    PyObject* ol = pytmpl->fTI->fOverloads->FindOverload(sigarg, want_const);
-    if (ol)
-      return ol;
-    PyErr_Clear();
+    cache_sig = sigarg;
 
     proto = Utility::ConstructTemplateArgs(nullptr, args);
     // Propagate the error that occurs if we can't construct the C++ name
@@ -847,13 +850,7 @@ static PyObject* tpp_overload(TemplateProxy* pytmpl, PyObject* args) {
                               &sigarg_tuple, &want_const)) {
     PyErr_Clear();
     want_const = PyTuple_GET_SIZE(args) == 1 ? -1 : want_const;
-
-    // check existing overloads in order
-    PyObject* ol =
-        pytmpl->fTI->fOverloads->FindOverload(sigarg_tuple, want_const);
-    if (ol)
-      return ol;
-    PyErr_Clear();
+    cache_tuple = sigarg_tuple;
 
     proto.reserve(128);
     proto.push_back('<');
@@ -879,6 +876,20 @@ static PyObject* tpp_overload(TemplateProxy* pytmpl, PyObject* args) {
   } else {
     PyErr_Format(PyExc_TypeError, "Unexpected arguments to __overload__");
     return nullptr;
+  }
+
+  // the template itself did not yield a match; fall back on the overloads that
+  // were instantiated earlier
+  if (!cppmeth && (cache_sig || cache_tuple)) {
+    PyErr_Clear();
+    PyObject* ol = nullptr;
+    if (cache_sig)
+      ol = pytmpl->fTI->fOverloads->FindOverload(cache_sig, want_const);
+    else
+      ol = pytmpl->fTI->fOverloads->FindOverload(cache_tuple, want_const);
+    if (ol)
+      return ol;
+    PyErr_Clear();
   }
 
   // else attempt instantiation

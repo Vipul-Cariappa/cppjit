@@ -1085,6 +1085,53 @@ class TestNUMBA:
         run(ns.Rate23(2.0), state, 0.5, 4)
         assert state.v == 4.0
 
+    def test24_template_after_python_callable_instantiation(self):
+        """A cached instantiation must not be handed out for another signature"""
+
+        import cppjit
+        from cppjit import ref
+
+        cppjit.cppdef(r"""\
+        namespace NumbaTest24 {
+            struct Val24 { double v = 0.; double pad1 = 0., pad2 = 0.; };
+            struct Op24 {
+                double k, pad1, pad2;
+                Op24(double k) : k(k), pad1(0.), pad2(0.) {}
+                void operator()(Val24& s) const { s.v += k; }
+            };
+            struct Runner24 {
+                template<typename F> void apply(F f, Val24& s) const { f(s); }
+            };
+        }""")
+
+        ns = cppjit.gbl.NumbaTest24
+
+        # instantiate apply<> for a Python callable first; that caches an
+        # overload taking a function pointer
+        def pyop(x: ref[ns.Val24]) -> None:
+            x.v += 100.0
+
+        s = ns.Val24()
+        ns.Runner24().apply(pyop, s)
+        assert s.v == 100.0
+
+        # asking for a C++ functor must instantiate apply<Op24>, not hand back
+        # the cached function-pointer overload (which njit would then call
+        # through a mismatched signature, crashing the interpreter)
+        ol = ns.Runner24.apply.__overload__(
+            ("NumbaTest24::Op24 &", "NumbaTest24::Val24 &")
+        )
+        assert "Op24 f" in ol.__doc__
+
+        @numba.njit()
+        def run(runner, op, s, n):
+            for _ in range(n):
+                runner.apply(op, s)
+
+        s2 = ns.Val24()
+        run(ns.Runner24(), ns.Op24(2.0), s2, 3)
+        assert s2.v == 6.0
+
 
 @mark.skipif(has_numba == False, reason="numba not found")
 class TestNUMBA_DOC:
