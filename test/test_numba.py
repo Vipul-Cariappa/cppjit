@@ -1132,6 +1132,86 @@ class TestNUMBA:
         run(ns.Runner24(), ns.Op24(2.0), s2, 3)
         assert s2.v == 6.0
 
+    def test25_construct_object(self):
+        """Constructing a C++ object inside a nopython function"""
+
+        import cppjit
+
+        cppjit.cppdef(r"""\
+        #include <array>
+        namespace NumbaTest25 {
+            struct Rate25 {
+                double k, pad1, pad2;
+                Rate25(double k) : k(k), pad1(0.), pad2(0.) {}
+                double at(double t) const { return k * t; }
+                // a functor: calling the *class* must still construct
+                double operator()(double t) const { return -k * t; }
+            };
+            struct Owner25 {
+                double v;
+                Owner25(double v) : v(v) {}
+                ~Owner25() {}            // not trivially destructible
+            };
+        }""")
+
+        ns = cppjit.gbl.NumbaTest25
+
+        # construct, read a data member, call a method
+        @numba.njit()
+        def build(k, t):
+            r = ns.Rate25(k)
+            return r.k + r.at(t)
+
+        assert build(2.0, 3.0) == 8.0
+
+        # the constructed object is a perfectly ordinary argument to C++
+        cppjit.cppdef(r"""\
+        namespace NumbaTest25 {
+            double twice25(const Rate25& r, double t) { return 2. * r.at(t); }
+        }""")
+
+        @numba.njit()
+        def build_and_pass(k, t):
+            return ns.twice25(ns.Rate25(k), t)
+
+        assert build_and_pass(2.0, 3.0) == 12.0
+
+        # a class template instantiation, which has no constructor of its own:
+        # std::array is an aggregate and is brace-initialised
+        state = cppjit.gbl.std.array[cppjit.gbl.double, 3]
+
+        @numba.njit()
+        def build_array(a, b, c):
+            x = state(a, b, c)
+            return x[0] + x[2]
+
+        assert build_array(1.0, 2.0, 3.0) == 4.0
+
+        # ... and a tuple is spread over the initialisers
+        @numba.njit()
+        def build_array_tuple(t):
+            x = state(t)
+            return x[1]
+
+        assert build_array_tuple((1.0, 2.0, 3.0)) == 2.0
+
+        # a Numba list is not a C++ one; say so rather than guess
+        @numba.njit()
+        def build_from_list():
+            return state([1.0, 2.0, 3.0])[0]
+
+        with raises(numba.core.errors.TypingError):
+            build_from_list()
+
+        # the object lives in the Numba frame, so its destructor would never
+        # run: refuse rather than leak
+        @numba.njit()
+        def build_owner(v):
+            return ns.Owner25(v).v
+
+        with raises(numba.core.errors.TypingError):
+            build_owner(1.0)
+
 
 @mark.skipif(has_numba == False, reason="numba not found")
 class TestNUMBA_DOC:

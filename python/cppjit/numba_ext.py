@@ -29,6 +29,8 @@ class Qualified:
     default = 0
     value = 1
     instance = 2
+    # the class itself, rather than an object of it; calling it constructs
+    klass = 3
 
 
 ir_byte = ir.IntType(8)
@@ -571,6 +573,121 @@ class CppDataMemberInfo(object):
 
 
 #
+# Constructing a C++ object from nopython mode
+#
+# A C++ constructor has no address of its own that compiled code could call,
+# so a tiny extern "C" thunk is emitted per class and argument list, which
+# placement-news the object into storage Numba hands it.
+#
+_ctor_thunks = dict()
+_ctor_thunk_count = 0
+
+
+def _ctor_thunk_names():
+    global _ctor_thunk_count
+    _ctor_thunk_count += 1
+    return _ctor_thunk_count
+
+
+def _cpp_type_name(scope):
+    return scope.__cpp_name__
+
+
+def _type_trait(scope, trait, default=False):
+    try:
+        cppjit.include("type_traits")
+        return bool(getattr(cppjit.gbl.std, trait)[_cpp_type_name(scope)].value)
+    except Exception:
+        return default
+
+
+def _alignof(scope):
+    try:
+        cppjit.include("type_traits")
+        return int(cppjit.gbl.std.alignment_of[_cpp_type_name(scope)].value)
+    except Exception:
+        return 16  # max_align_t; safe for anything not over-aligned
+
+
+def ctor_param_type(nbtype):
+    """The C++ parameter spelling for a Numba type, exact in size and ABI.
+
+    Deliberately not numba2cpp(): that one maps an integer literal to 'int' to
+    help overload resolution along, which would not agree with the 64-bit value
+    Numba actually hands over. The thunk's parameters have to match the lowered
+    values exactly; C++ then converts to whatever the constructor wants.
+    """
+
+    if isinstance(nbtype, nb_types.Literal):
+        nbtype = nbtype.literal_type
+    if isinstance(nbtype, CppClassNumbaType):
+        return _cpp_type_name(nbtype.get_scope()) + " &"
+    try:
+        return _numba2cpp[nbtype]
+    except KeyError:
+        raise nb_errors.TypingError(
+            "no C++ equivalent for constructor argument of type '%s'" % (nbtype,)
+        )
+
+
+def ctor_thunk_address(scope, cpp_params):
+    """Address of an extern "C" thunk that constructs 'scope' in place."""
+
+    key = (_cpp_type_name(scope), tuple(cpp_params))
+    try:
+        return _ctor_thunks[key]
+    except KeyError:
+        pass
+
+    decl = ", ".join("%s a%d" % (t, i) for i, t in enumerate(cpp_params))
+    use = ", ".join("a%d" % i for i in range(len(cpp_params)))
+    params = "void* self" + (", " + decl if decl else "")
+
+    # an aggregate has no constructor to call: it is brace-initialised
+    forms = ["{%s}", "(%s)"]
+    if not scope.__cpp_reflex__(cpp_refl.IS_AGGREGATE):
+        forms.reverse()
+
+    address = 0
+    for form in forms:
+        # a fresh name per attempt: a form that does not compile must not get
+        # in the way of the next one with a redefinition
+        name = "__cppjit_numba_construct_%d" % _ctor_thunk_names()
+        code = '#include <new>\nextern "C" void %s(%s) { new (self) %s%s; }' % (
+            name,
+            params,
+            _cpp_type_name(scope),
+            form % use,
+        )
+        try:
+            if not cppjit.cppdef(code):
+                continue
+            address = cppjit.addressof(getattr(cppjit.gbl, name))
+        except Exception:
+            address = 0
+        if address:
+            break
+
+    if not address:
+        raise nb_errors.TypingError(
+            "no usable C++ constructor %s(%s)"
+            % (_cpp_type_name(scope), ", ".join(cpp_params))
+        )
+
+    _ctor_thunks[key] = address
+    return address
+
+
+class CppConstructor(object):
+    """Lowering key for one construction of one class."""
+
+    __slots__ = ["sig"]
+
+    def __init__(self):
+        self.sig = None
+
+
+#
 # C++ class -> Numba
 #
 class CppClassNumbaType(CppFunctionNumbaType):
@@ -596,9 +713,86 @@ class CppClassNumbaType(CppFunctionNumbaType):
         return self._qualifier
 
     def get_call_type(self, context, args, kwds):
+        if self._qualifier == Qualified.klass:
+            return self.get_construct_type(context, args, kwds)
         sig = super(CppClassNumbaType, self).get_call_type(context, args, kwds)
         self.sig = sig
         return sig
+
+    def get_construct_type(self, context, args, kwds):
+        """Calling the class itself constructs an object of it."""
+
+        try:
+            return self._impl_keys[args].sig
+        except KeyError:
+            pass
+
+        scope = self._scope
+        if not _type_trait(scope, "is_trivially_destructible"):
+            raise nb_errors.TypingError(
+                "%s is not trivially destructible, so it can not be constructed "
+                "in nopython mode: its destructor would never run" % self.name
+            )
+
+        # a tuple argument is spread over the constructor's parameters, which is
+        # how an aggregate such as std::array is filled in (a Python list can
+        # not be: it is a Numba container, not a C++ one)
+        plan, flat = [], []
+        for i, argtype in enumerate(args):
+            if isinstance(argtype, nb_types.BaseTuple):
+                plan.append((i, len(argtype)))
+                flat.extend(argtype)
+            elif isinstance(argtype, (nb_types.List, nb_types.ListType)):
+                raise nb_errors.TypingError(
+                    "a list can not be handed to a C++ constructor in nopython "
+                    "mode; use a tuple, as in %s((1.0, 2.0, 3.0))" % self.name
+                )
+            else:
+                plan.append((i, None))
+                flat.append(argtype)
+
+        cpp_params = [ctor_param_type(a) for a in flat]
+        address = ctor_thunk_address(scope, cpp_params)
+
+        rettype = typeof_scope(scope, context, Qualified.default)
+        key = CppConstructor()
+        key.sig = nb_typing.Signature(return_type=rettype, args=args, recvr=None)
+        self._impl_keys[args] = key
+
+        size = cppjit.sizeof(scope)
+        align = _alignof(scope)
+
+        @nb_iutils.lower_builtin(key, *args)
+        def lower_construct(
+            context,
+            builder,
+            sig,
+            args,
+            address=address,
+            size=size,
+            align=align,
+            plan=plan,
+            rettype=rettype,
+        ):
+            storage = nb_cgu.alloca_once(builder, ir.ArrayType(ir_byte, size))
+            storage.align = align
+            obj = builder.bitcast(storage, ir_voidptr)
+
+            call_args = [obj]
+            for i, count in plan:
+                if count is None:
+                    call_args.append(args[i])
+                else:
+                    call_args.extend(nb_cgu.unpack_tuple(builder, args[i], count))
+
+            fnty = ir.FunctionType(ir.VoidType(), [a.type for a in call_args])
+            ptrval = context.add_dynamic_addr(builder, address, info="C++ ctor")
+            builder.call(builder.bitcast(ptrval, ir.PointerType(fnty)), call_args)
+
+            model = nb_dm.default_manager.lookup(rettype)
+            return builder.bitcast(obj, model.get_value_type())
+
+        return key.sig
 
     def is_precise(self):
         return True
@@ -613,6 +807,12 @@ class CppClassFieldResolver(nb_tmpl.AttributeTemplate):
     key = CppClassNumbaType
 
     def generic_resolve(self, typ, attr):
+        if typ.get_qualifier() == Qualified.klass:
+            # the class itself, not an object of it: its instance members are
+            # not reachable, and in particular __call__ must not be found here,
+            # or calling the class would run operator() instead of constructing
+            return None
+
         ft = typ.__dict__.get(attr, None)
         if ft is not None:
             return ft
@@ -828,10 +1028,23 @@ class ImplClassValueModel(ImplAggregateValueModel):
         return self.get_data_type()
 
 
-scope_numbatypes = (dict(), dict())
+scope_numbatypes = (dict(), dict(), dict(), dict())
 
 
 @nb_ext.typeof_impl.register(cpp_types.Scope)
+def typeof_scope_value(val, c):
+    """A C++ scope appearing as a value: a namespace, or a class to construct.
+
+    An object of the class is typed by typeof_instance; here the class itself
+    is meant, so it gets its own Numba type. Without that distinction calling
+    it would be ambiguous with calling a functor's operator().
+    """
+
+    if val.__cpp_reflex__(cpp_refl.IS_NAMESPACE):
+        return typeof_scope(val, c)
+    return typeof_scope(val, c, Qualified.klass)
+
+
 def typeof_scope(val, c, q=Qualified.default):
     is_instance = False
     cppinstance_val = None
@@ -855,6 +1068,13 @@ def typeof_scope(val, c, q=Qualified.default):
 
     class ImplClassType(CppClassNumbaType):
         pass
+
+    if q == Qualified.klass:
+        # the class is a compile-time constant; it carries no data
+        cnt = ImplClassType(val, q)
+        scope_numbatypes[q][val] = cnt
+        nb_ext.register_model(ImplClassType)(nb_dm.models.OpaqueModel)
+        return cnt
 
     if is_instance:
         cnt = ImplClassType(cppinstance_val, Qualified.instance)
