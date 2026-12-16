@@ -113,7 +113,13 @@ def numba2cpp(val):
     elif isinstance(val, numba.types.Array):
         return "std::vector<" + _numba2cpp[val.dtype] + ">"
     elif isinstance(val, CppClassNumbaType):
-        return val._scope.__cpp_name__
+        # Numba holds the C++ object by pointer, so what it has to offer is an
+        # lvalue. Spelling the argument as a reference lets overload resolution
+        # (and template argument deduction in particular) see that: deducing
+        # from the plain type name yields 'const T &', which rejects any
+        # parameter that writes through its argument. A by-value parameter
+        # still binds, and is handled by is_byval_object_arg() on lowering.
+        return val._scope.__cpp_name__ + " &"
 
     try:
         return _numba2cpp[val]
@@ -570,25 +576,27 @@ class CppClassFieldResolver(nb_tmpl.AttributeTemplate):
 
         try:
             f = getattr(typ._scope, attr)
-            if isinstance(f, cpp_types.Function):
-                ft = CppFunctionNumbaType(f, is_method=True)
         except AttributeError:
-            pass
+            f = None
 
-        try:
-            f = typ._scope.__dict__[attr]
-            if isinstance(f, cpp_types.DataMember):
-                ct = f.__cpp_reflex__(cpp_refl.TYPE)
-                try:
-                    ft = cpp2numba(ct)
-                except Exception:
-                    raise nb_errors.TypingError(
-                        "data member '%s' of %s has type '%s', which has no Numba "
-                        "equivalent; it can not be read in nopython mode"
-                        % (attr, typ.name, ct)
-                    )
-        except AttributeError:
-            pass
+        # a templated member function is a Template, not a Function, but it
+        # resolves to an overload the same way once the arguments are known
+        if isinstance(f, cpp_types.Function) or (
+            isinstance(f, cpp_types.Template) and hasattr(f, "__overload__")
+        ):
+            ft = CppFunctionNumbaType(f, is_method=True)
+
+        f = typ._scope.__dict__.get(attr, None)
+        if isinstance(f, cpp_types.DataMember):
+            ct = f.__cpp_reflex__(cpp_refl.TYPE)
+            try:
+                ft = cpp2numba(ct)
+            except Exception:
+                raise nb_errors.TypingError(
+                    "data member '%s' of %s has type '%s', which has no Numba "
+                    "equivalent; it can not be read in nopython mode"
+                    % (attr, typ.name, ct)
+                )
 
         if ft is not None:
             typ.__dict__[attr] = ft

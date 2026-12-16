@@ -941,6 +941,44 @@ class TestNUMBA:
         with raises(numba.core.errors.TypingError):
             strided(np.arange(6, dtype=np.float64)[::2])
 
+    def test20_templated_method_with_object_arguments(self):
+        """Numba-JITing of a templated method taking C++ objects by reference"""
+
+        import cppjit
+
+        cppjit.cppdef(r"""\
+        namespace NumbaTest20 {
+            struct State20 { double v = 0.; };
+            struct Rate20 {
+                double k, unused1, unused2;
+                Rate20(double k) : k(k), unused1(0.), unused2(0.) {}
+                void operator()(State20& s, double dt) const { s.v += k * dt; }
+            };
+            struct Stepper20 {
+                template<typename Sys, typename St>
+                void advance(Sys sys, St& s, double dt) const { sys(s, dt); }
+            };
+        }""")
+
+        ns = cppjit.gbl.NumbaTest20
+
+        # the argument spelling handed to overload resolution must be an lvalue
+        # reference, or deduction yields 'const St &' and the instantiation is
+        # rejected (the callee writes through it)
+        ol = ns.Stepper20().advance.__overload__(
+            ("NumbaTest20::Rate20 &", "NumbaTest20::State20 &", "double")
+        )
+        assert "State20 & s" in ol.__doc__
+
+        @numba.njit()
+        def run(stepper, rate, state, dt, n):
+            for _ in range(n):
+                stepper.advance(rate, state, dt)
+
+        state = ns.State20()
+        run(ns.Stepper20(), ns.Rate20(2.0), state, 0.5, 4)
+        assert state.v == 4.0
+
 
 @mark.skipif(has_numba == False, reason="numba not found")
 class TestNUMBA_DOC:
