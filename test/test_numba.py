@@ -1055,6 +1055,36 @@ class TestNUMBA:
         scale(state, 3, 3.0)
         assert list(state) == [3.0, 6.0, 9.0]
 
+    def test23_template_deduction_from_class_arguments(self):
+        """Numba-JITing of a free function template deduced from C++ objects"""
+
+        import cppjit
+
+        cppjit.cppdef(r"""\
+        namespace NumbaTest23 {
+            struct State23 { double v = 0.; double pad1 = 0., pad2 = 0.; };
+            struct Rate23 {
+                double k, pad1, pad2;
+                Rate23(double k) : k(k), pad1(0.), pad2(0.) {}
+                void operator()(State23& s, double dt) const { s.v += k * dt; }
+            };
+
+            template<typename Sys, typename St>
+            void integrate23(Sys& sys, St& s, double dt, int n) {
+                for (int i = 0; i < n; ++i) sys(s, dt);
+            }
+        }""")
+
+        ns = cppjit.gbl.NumbaTest23
+
+        @numba.njit()
+        def run(rate, state, dt, n):
+            ns.integrate23(rate, state, dt, n)
+
+        state = ns.State23()
+        run(ns.Rate23(2.0), state, 0.5, 4)
+        assert state.v == 4.0
+
 
 @mark.skipif(has_numba == False, reason="numba not found")
 class TestNUMBA_DOC:
