@@ -91,6 +91,40 @@ set(CPPINTEROP_STAGE_DIR "${CMAKE_BINARY_DIR}/interop")
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AddCppInterOp.cmake)
 cppjit_add_cppinterop()
 
+# A packager that neither bundles CppInterOp nor ships it where it was built
+# -- a wasm site that mounts the runtime tree at a path of its own, say --
+# overrides the coordinates cppjit_add_cppinterop() derived. Each is read by
+# cppinterop_paths(): relative ones are anchored at libcppjit's own directory,
+# absolute ones stand on their own. An empty value keeps the derived
+# coordinate; "none" for the clang directory forces the runtime probe.
+set(CPPJIT_RUNTIME_PREFIX "" CACHE PATH
+    "Directory the relative runtime coordinates are anchored at, overriding the
+     install-prefix fallback. cppinterop_paths() prefers the library's own
+     location, but dladdr() is a stub under emscripten and reports none, so a
+     wasm bundle has to name the directory it is mounted at")
+set(CPPJIT_RUNTIME_CPPINTEROP_LIBRARY "" CACHE STRING
+    "Runtime coordinate of libclangCppInterOp, overriding the derived one")
+set(CPPJIT_RUNTIME_INCLUDE_DIR "" CACHE STRING
+    "Runtime coordinate(s) of the CppInterOp headers, ':'-joined, overriding the derived one")
+set(CPPJIT_RUNTIME_CLANG_DIR "" CACHE STRING
+    "Runtime coordinate of the clang resource directory, overriding the derived one")
+if(CPPJIT_RUNTIME_PREFIX)
+    set(CPPINTEROP_INSTALL_PREFIX "${CPPJIT_RUNTIME_PREFIX}")
+endif()
+if(CPPJIT_RUNTIME_CPPINTEROP_LIBRARY)
+    set(CPPJIT_INTEROP_LIBRARY "${CPPJIT_RUNTIME_CPPINTEROP_LIBRARY}")
+endif()
+if(CPPJIT_RUNTIME_INCLUDE_DIR)
+    set(CPPJIT_INTEROP_RUNTIME_INCLUDES "${CPPJIT_RUNTIME_INCLUDE_DIR}")
+endif()
+if(CPPJIT_RUNTIME_CLANG_DIR)
+    if(CPPJIT_RUNTIME_CLANG_DIR STREQUAL "none")
+        set(CPPJIT_INTEROP_CLANG_DIR "")
+    else()
+        set(CPPJIT_INTEROP_CLANG_DIR "${CPPJIT_RUNTIME_CLANG_DIR}")
+    endif()
+endif()
+
 # this libcppjit.so merges both cpyrt and the interop wrapper
 file(GLOB CPYRT_SOURCES CONFIGURE_DEPENDS src/cpyrt/*.cxx)
 set(INTEROP_SOURCES
