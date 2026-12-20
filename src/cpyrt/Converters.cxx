@@ -4491,6 +4491,16 @@ public:
     gf["const std::basic_string<char> &"] = gf["std::basic_string<char>"];
     gf["std::basic_string<char> &&"] =
         (cf_t) + [](cdims_t) { return new STLStringMoveConverter{}; };
+    // libc++ gives basic_string and basic_string_view the
+    // _LIBCPP_PREFERRED_NAME attribute, so clang prints even their canonical
+    // types as "std::string" and "std::string_view" -- the spelling that
+    // reaches CreateConverter there is never the basic_ one. std::wstring
+    // below is already keyed both ways.
+    gf["std::string"] = gf["std::basic_string<char>"];
+    gf["const std::string&"] = gf["std::basic_string<char>"];
+    gf["const std::string &"] = gf["std::basic_string<char>"];
+    gf["std::string&&"] = gf["std::basic_string<char>&&"];
+    gf["std::string &&"] = gf["std::basic_string<char>&&"];
     gf["std::basic_string_view<char>"] =
         (cf_t) + [](cdims_t) { return new STLStringViewConverter{}; };
     gf[STRINGVIEW] = gf["std::basic_string_view<char>"];
@@ -4498,6 +4508,11 @@ public:
     gf["const " STRINGVIEW "&"] = gf["std::basic_string_view<char>"];
     gf["std::basic_string_view<char> &"] = gf["std::basic_string_view<char>"];
     gf["const " STRINGVIEW " &"] = gf["std::basic_string_view<char>"];
+    gf["std::string_view"] = gf["std::basic_string_view<char>"];
+    gf["std::string_view&"] = gf["std::basic_string_view<char>"];
+    gf["const std::string_view&"] = gf["std::basic_string_view<char>"];
+    gf["std::string_view &"] = gf["std::basic_string_view<char>"];
+    gf["const std::string_view &"] = gf["std::basic_string_view<char>"];
     gf["std::wstring"] =
         (cf_t) + [](cdims_t) { return new STLWStringConverter{}; };
     gf[WSTRING1] = gf["std::wstring"];

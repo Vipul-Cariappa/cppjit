@@ -1839,3 +1839,37 @@ class TestREGRESSION:
             ns.thrower(1)
         assert excinfo.value.what() == "template boom"
         assert "resolution failed" not in str(excinfo.value).lower()
+
+    def test60_libcxx_preferred_name_string(self):
+        """std::string and std::string_view convert whatever clang calls them"""
+
+        import cppjit
+
+        # libc++ gives basic_string and basic_string_view the
+        # _LIBCPP_PREFERRED_NAME attribute, so clang prints even their
+        # canonical types as "std::string" / "std::string_view", never the
+        # basic_ spelling the converter and executor tables were keyed on.
+        # Under libstdc++ the canonical type desugars the other way, so this
+        # passes either way -- it is the libc++ platforms (macOS, emscripten)
+        # that regress, where every std::string argument used to fall through
+        # to the generic instance converter and raise TypeError.
+        cppjit.cppdef(r"""\
+        namespace PreferredName {
+            struct Greeter {
+                std::string fName;
+                Greeter(const std::string& name) : fName(name) {}
+                std::string greet() const { return "hello, " + fName; }
+            };
+            std::string join(const std::string& a, std::string_view b) {
+                return a + std::string(b);
+            }
+            std::string take_rvalue(std::string&& s) { return s + "!"; }
+        }""")
+
+        ns = cppjit.gbl.PreferredName
+
+        # argument: python str -> const std::string&
+        # return value: std::string -> python str
+        assert ns.Greeter("scipy").greet() == "hello, scipy"
+        assert ns.join("a", "b") == "ab"
+        assert ns.take_rvalue("x") == "x!"

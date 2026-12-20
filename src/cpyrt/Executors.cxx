@@ -1425,6 +1425,10 @@ public:
     };
     gf["std::basic_string<char>&"] =
         (ef_t) + [](cdims_t) { return new STLStringRefExecutor{}; };
+    // _LIBCPP_PREFERRED_NAME again: under libc++ a std::string return type
+    // prints as "std::string" even canonically (see Converters.cxx).
+    gf["std::string"] = gf["std::basic_string<char>"];
+    gf["std::string&"] = gf["std::basic_string<char>&"];
     gf["std::basic_string<wchar_t>"] = (ef_t) + [](cdims_t) {
       static STLWStringExecutor e{};
       return &e;
