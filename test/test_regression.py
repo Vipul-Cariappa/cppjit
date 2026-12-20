@@ -1873,3 +1873,44 @@ class TestREGRESSION:
         assert ns.Greeter("scipy").greet() == "hello, scipy"
         assert ns.join("a", "b") == "ab"
         assert ns.take_rvalue("x") == "x!"
+
+    def test61_sizeof_without_evaluate(self):
+        """sizeof() does not depend on Cpp::Evaluate, and never returns junk"""
+
+        import ctypes
+
+        import cppjit
+
+        # Cpp::Evaluate reports K_Unspecified for every expression under the
+        # emscripten interpreter, so sizeof() used to hand back evaluate()'s
+        # ~0 sentinel there. The damage surfaced far away -- numba_ext does
+        # ir.IntType(cppjit.sizeof("void*") * 8) at import, and llvmlite
+        # asserts on a negative width with no message. Pointers and the
+        # fundamental types are now answered from ctypes, everything else by
+        # compiling a function, and an unanswerable type raises.
+        assert cppjit.sizeof("void*") == ctypes.sizeof(ctypes.c_void_p)
+        assert cppjit.sizeof("char*") == ctypes.sizeof(ctypes.c_void_p)
+        assert cppjit.sizeof("double") == ctypes.sizeof(ctypes.c_double)
+        assert cppjit.sizeof("char") == 1
+
+        cppjit.cppdef(r"""\
+        namespace SizeofNS {
+            struct Padded { char c; double d; };
+        }""")
+
+        # a qualified class name, and a class template instantiation, both of
+        # which have to go through the interpreter
+        assert cppjit.sizeof("SizeofNS::Padded") == cppjit.sizeof(
+            cppjit.gbl.SizeofNS.Padded
+        )
+        assert cppjit.sizeof(cppjit.gbl.SizeofNS.Padded) >= 9
+        assert cppjit.sizeof(cppjit.gbl.std.array[cppjit.gbl.double, 3]) == 3 * 8
+
+        # the same answer for an instance as for its class
+        assert cppjit.sizeof(cppjit.gbl.SizeofNS.Padded()) == cppjit.sizeof(
+            cppjit.gbl.SizeofNS.Padded
+        )
+
+        # and no silent nonsense for something that is not a type
+        with raises(Exception):
+            cppjit.sizeof("NoSuchTypeAnywhere")

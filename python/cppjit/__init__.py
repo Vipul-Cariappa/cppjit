@@ -55,6 +55,7 @@ __all__ = [
 
 import ctypes
 import importlib.util
+import itertools
 import os
 import sys
 import sysconfig
@@ -413,6 +414,72 @@ def _get_name(tt):
 
 _sizes = {}
 
+# The fundamental types, sized without asking the interpreter anything: ctypes
+# already knows them, and it knows them for the platform the interpreter is
+# also targeting, since it is the same process. Worth the table because
+# sizeof("void*") is on the import path of numba_ext.
+_builtin_sizes = {
+    "bool": ctypes.sizeof(ctypes.c_bool),
+    "char": 1,
+    "signed char": 1,
+    "unsigned char": 1,
+    "short": ctypes.sizeof(ctypes.c_short),
+    "short int": ctypes.sizeof(ctypes.c_short),
+    "unsigned short": ctypes.sizeof(ctypes.c_ushort),
+    "int": ctypes.sizeof(ctypes.c_int),
+    "unsigned": ctypes.sizeof(ctypes.c_uint),
+    "unsigned int": ctypes.sizeof(ctypes.c_uint),
+    "long": ctypes.sizeof(ctypes.c_long),
+    "long int": ctypes.sizeof(ctypes.c_long),
+    "unsigned long": ctypes.sizeof(ctypes.c_ulong),
+    "long long": ctypes.sizeof(ctypes.c_longlong),
+    "unsigned long long": ctypes.sizeof(ctypes.c_ulonglong),
+    "float": ctypes.sizeof(ctypes.c_float),
+    "double": ctypes.sizeof(ctypes.c_double),
+    "long double": ctypes.sizeof(ctypes.c_longdouble),
+    "wchar_t": ctypes.sizeof(ctypes.c_wchar),
+    "char16_t": 2,
+    "char32_t": 4,
+    "size_t": ctypes.sizeof(ctypes.c_size_t),
+    "ssize_t": ctypes.sizeof(ctypes.c_ssize_t),
+    "ptrdiff_t": ctypes.sizeof(ctypes.c_ssize_t),
+    "intptr_t": ctypes.sizeof(ctypes.c_void_p),
+    "uintptr_t": ctypes.sizeof(ctypes.c_void_p),
+}
+
+_sizeof_helpers = itertools.count()
+
+
+def _sizeof_from_name(name):
+    """Size of the C++ type spelled <name>, or None if it is not a plain one.
+
+    Covers the fundamental types and any pointer, which is every spelling that
+    needs no lookup at all.
+    """
+    name = " ".join(name.split())
+    if name.endswith("*"):
+        return ctypes.sizeof(ctypes.c_void_p)
+    return _builtin_sizes.get(name)
+
+
+def _sizeof_from_interpreter(name):
+    """Size of the C++ type spelled <name>, from a compiled function.
+
+    Cpp::Evaluate is the direct way to ask, and is what this used to use, but
+    it reports K_Unspecified for every expression under the emscripten
+    interpreter -- which left sizeof() returning evaluate()'s ~0 sentinel and
+    callers failing far from the cause (llvmlite's ir.IntType(-8) asserts, with
+    no message). Compiling a function and calling it is the one path that
+    works on every backend, and it costs nothing after the first ask because
+    sizeof() caches.
+    """
+    fname = "s%d" % next(_sizeof_helpers)
+    cppdef(
+        "namespace __cppjit_sizeof { unsigned long long %s() { return sizeof(%s); } }"
+        % (fname, name)
+    )
+    return int(getattr(gbl.__cppjit_sizeof, fname)())
+
 
 def sizeof(tt):
     """Returns the storage size (in chars) of C++ type <tt>."""
@@ -424,17 +491,17 @@ def sizeof(tt):
         try:
             sz = ctypes.sizeof(tt)
         except TypeError:
-            # Route through evaluate() so the Box-returning Cpp::Evaluate
-            # is unboxed in one place (see the shim above). Cpp::SizeOf
-            # would be faster but its sibling Cpp::GetNamed does not
-            # traverse `Foo::Bar`-style qualified names, so handing it a
-            # nested `tt.__cpp_name__` resolves to a null scope and the
-            # subsequent SizeOf hangs/aborts. Stick with the legacy
-            # interpreter round-trip until we add a qualified-name
-            # resolver (or an overload of SizeOf that takes a name).
-            sz = evaluate("sizeof(%s)" % (_get_name(tt),))
-            # scope = gbl.Cpp.GetNamed(_get_name(tt))
-            # sz = gbl.Cpp.SizeOf(scope)
+            name = _get_name(tt)
+            sz = _sizeof_from_name(name)
+            if sz is None:
+                sz = _sizeof_from_interpreter(name)
+            if not isinstance(sz, int) or sz <= 0:
+                # Never hand back a nonsense size: it is unusable, and every
+                # caller is far enough away to make it unrecognisable there.
+                raise TypeError(
+                    "could not determine sizeof(%s); the interpreter returned %r"
+                    % (name, sz)
+                )
         _sizes[tt] = sz
         return sz
 
