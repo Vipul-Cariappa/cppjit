@@ -3053,7 +3053,10 @@ bool cpyrt::StdFunctionConverter::SetArg(PyObject* pyobject, Parameter& para,
     PyObject* func =
         this->FunctionPointerConverter::FromMemory(&para.fValue.fVoidp);
     if (func) {
-      SetLifeLine(ctxt->fPyContext, func, (intptr_t)this);
+      // labelled apart from the callable's own lifeline, set above under
+      // `this`: sharing the label would drop the only reference keeping a
+      // temporary callable (e.g. a lambda) alive
+      SetLifeLine(ctxt->fPyContext, func, (intptr_t)&fConverter);
       bool result = fConverter->SetArg(func, para, ctxt);
       if (result)
         ctxt->AddTemporary(func);

@@ -693,3 +693,25 @@ class TestCPP11FEATURES:
             gbl.pass_val_overloaded(gbl.create_unique_ptr_to_derived())
             == "PubDerivedTestSmartPtr"
         )
+
+    def test22_stdfunction_keeps_temporary_callable(self):
+        """A std::function stored by C++ keeps a temporary Python callable alive"""
+
+        import gc
+
+        import cppjit
+
+        cppjit.cppdef("""\
+        namespace StdFunctionLifeline {
+        struct Holder {
+          std::function<int(int)> f;
+          void set(std::function<int(int)> g) { f = g; }
+          int call(int x) { return f(x); }
+        };
+        }""")
+
+        h = cppjit.gbl.StdFunctionLifeline.Holder()
+        # the lambda is only referenced by the call's arguments
+        h.set(lambda x: x * 2)
+        gc.collect()
+        assert h.call(21) == 42
