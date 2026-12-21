@@ -910,6 +910,25 @@ class TestSTLVECTOR:
             for i, d in zip(range(-5, 5, 1), data):
                 assert d == i
 
+    def test25_char_vector_invalid_utf8_iteration(self):
+        """Iterating a vector<char> whose data is not valid UTF-8 works"""
+
+        import cppjit
+
+        # data() of a vector<char> converts to a Python str, which fails for
+        # these bytes; iteration then falls back to indexing and must not
+        # leave that error set.
+        cppjit.cppdef("""\
+        namespace CharVectorIter {
+        std::vector<char> invalid_utf8() { return {'\\xff', '\\xfe', 'a'}; }
+        }""")
+
+        v = cppjit.gbl.CharVectorIter.invalid_utf8()
+        assert len(v) == 3
+        items = list(v)
+        assert len(items) == 3
+        assert items[2] == "a"
+
 
 class TestSTLSTRING:
     def setup_class(cls):
