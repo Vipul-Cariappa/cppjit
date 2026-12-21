@@ -1,6 +1,8 @@
 """CPython-specific touch-ups"""
 
 import ctypes
+import os
+import sys
 
 from . import _stdcpp_fix  # noqa: F401
 
@@ -19,7 +21,25 @@ __all__ = [
 # the merged libcppjit extension is the backend: importing it loads the
 # C++ runtime (no separate loader.load_cpp_backend() step, which would
 # initialize the interpreter twice)
-import libcppjit as _backend
+if sys.platform == "emscripten":
+    # Under emscripten the JIT resolves the symbols its modules import against
+    # the loader's *global* scope only, so libcppjit has to enter that scope:
+    # the dispatcher cppjit compiles for a Python-side override calls into
+    # cppjit::cpyrt (DispatchPtr, PythonGILRAII), and a library loaded local is
+    # invisible to it -- the call lands on an unresolved import and takes the
+    # whole interpreter down. The RTLD_GLOBAL handle below cannot repair that
+    # afterwards: emscripten's dlopen caches by name and returns the existing
+    # handle without re-applying flags, so the *first* load is the only one that
+    # can be global.
+    _dlflags = sys.getdlopenflags()
+    sys.setdlopenflags(_dlflags | os.RTLD_GLOBAL)
+    try:
+        import libcppjit as _backend
+    finally:
+        sys.setdlopenflags(_dlflags)
+    del _dlflags
+else:
+    import libcppjit as _backend
 
 # explicitly expose APIs from libcppjit
 _w = ctypes.CDLL(_backend.__file__, ctypes.RTLD_GLOBAL)
@@ -137,7 +157,6 @@ gbl.std.move = _backend.move
 Cpp = gbl.Cpp
 
 # - add to the dynamic path as needed -----------------------------------------
-import os  # noqa: E402
 
 
 def add_default_paths():
