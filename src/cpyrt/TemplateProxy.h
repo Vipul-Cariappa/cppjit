@@ -40,6 +40,8 @@ public:
 
   TP_DispatchMap_t fDispatchMap;
   PyObject* fDoc;
+  uint32_t fCallFlags; // CallContext flags every overload, present and
+                       // future instantiations alike, is called with
 };
 
 typedef std::shared_ptr<TemplateInfo> TP_TInfo_t;

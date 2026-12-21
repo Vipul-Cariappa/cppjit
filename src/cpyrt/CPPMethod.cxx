@@ -149,7 +149,10 @@ inline PyObject* cpyrt::CPPMethod::ExecuteFast(void* self, ptrdiff_t offset,
       // create a copy of the exception (TODO: factor this code with the same in
       // ProxyWrappers)
       PyObject* pyclass = cpyrt::GetScopeProxy(actual);
-      PyObject* source = BindCppObjectNoCast(&e, actual);
+      // `e` is the std::exception subobject, which need not sit at offset 0
+      // of the thrown object (e.g. boost::wrapexcept<E> puts other bases
+      // first); binding it as `actual` needs the complete object's address.
+      PyObject* source = BindCppObjectNoCast(dynamic_cast<void*>(&e), actual);
       PyObject* pyexc_copy =
           PyObject_CallFunctionObjArgs(pyclass, source, nullptr);
       Py_DECREF(source);

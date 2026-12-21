@@ -4,6 +4,7 @@
 using namespace cppjit;
 #include "CPPClassMethod.h"
 #include "CPPConstructor.h"
+#include "CPPExcInstance.h"
 #include "CPPFunction.h"
 #include "CPPMethod.h"
 #include "CPPOverload.h"
@@ -27,7 +28,7 @@ static inline std::string targs2str(TemplateProxy* pytmpl) {
 //----------------------------------------------------------------------------
 TemplateInfo::TemplateInfo()
     : fPyClass(nullptr), fNonTemplated(nullptr), fTemplated(nullptr),
-      fLowPriority(nullptr), fDoc(nullptr) {
+      fLowPriority(nullptr), fDoc(nullptr), fCallFlags(CallContext::kNone) {
   /* empty */
 }
 
@@ -313,6 +314,8 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
     Py_DECREF(pyresname);
     Py_DECREF(pycachename);
 
+    ((CPPOverload*)pyol)->fMethodInfo->fFlags |= fTI->fCallFlags;
+
     // retrieve fresh (for boundedness) and call
     PyObject* pymeth = CPPOverload_Type.tp_descr_get(
         pyol, bNeedsRebind ? fSelf : nullptr, (PyObject*)&CPPOverload_Type);
@@ -462,6 +465,14 @@ static inline void UpdateDispatchMap(TemplateProxy* pytmpl, bool use_targs,
     v.push_back(std::make_pair(sighash, pymeth));
 }
 
+// A C++ exception means an instantiation was found and called, and the callee
+// threw. Trying further overloads or instantiations would run the callee again
+// and bury the exception under resolution errors, so it has to propagate as is.
+static inline bool CalleeThrewCppException() {
+  return PyErr_Occurred() &&
+         PyErr_ExceptionMatches((PyObject*)&CPPExcInstance_Type);
+}
+
 static inline PyObject*
 SelectAndForward(TemplateProxy* pytmpl, CPPOverload* pymeth,
                  cpyrt_PyArgs_t args, size_t nargsf, PyObject* kwds,
@@ -482,7 +493,8 @@ SelectAndForward(TemplateProxy* pytmpl, CPPOverload* pymeth,
       UpdateDispatchMap(pytmpl, use_targs, sighash, pymeth);
       TPPCALL_RETURN;
     }
-    Utility::FetchError(errors);
+    if (!CalleeThrewCppException())
+      Utility::FetchError(errors);
   }
 
   return nullptr;
@@ -579,7 +591,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
         Py_DECREF(pymeth);
         pymeth = nullptr;
       }
-      if (result)
+      if (result || CalleeThrewCppException())
         return result;
     }
   }
@@ -609,7 +621,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
       // of arguments
       result = CallMethodImp(pytmpl, pymeth, args, nargsf, kwds, /*impOK=*/true,
                              sighash);
-      if (result) {
+      if (result || CalleeThrewCppException()) {
         Py_DECREF(pyfullname);
         TPPCALL_RETURN;
       }
@@ -618,7 +630,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
       // something different (user provided?)
       result = cpyrt_PyObject_Call(pymeth, args, nargsf, kwds);
       Py_DECREF(pymeth);
-      if (result) {
+      if (result || CalleeThrewCppException()) {
         Py_DECREF(pyfullname);
         TPPCALL_RETURN;
       }
@@ -634,7 +646,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
       // arguments
       result = CallMethodImp(pytmpl, pymeth, args, nargsf, kwds, /*impOK=*/true,
                              sighash);
-      if (result) {
+      if (result || CalleeThrewCppException()) {
         Py_DECREF(pyfullname);
         TPPCALL_RETURN;
       }
@@ -657,14 +669,14 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
   result = SelectAndForward(pytmpl, pytmpl->fTI->fNonTemplated, args, nargsf,
                             kwds, true /* implicitOkay */,
                             false /* use_targs */, sighash, errors);
-  if (result)
+  if (result || CalleeThrewCppException())
     TPPCALL_RETURN;
 
   // case 3: select known template overload
   result = SelectAndForward(pytmpl, pytmpl->fTI->fTemplated, args, nargsf, kwds,
                             false /* implicitOkay */, true /* use_targs */,
                             sighash, errors);
-  if (result)
+  if (result || CalleeThrewCppException())
     TPPCALL_RETURN;
 
   // case 4: auto-instantiation from types of arguments
@@ -679,7 +691,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
       // conversions, for example for non-template arguments
       result = CallMethodImp(pytmpl, pymeth, args, nargsf, kwds, /*impOK=*/true,
                              sighash);
-      if (result)
+      if (result || CalleeThrewCppException())
         TPPCALL_RETURN;
     }
     Utility::FetchError(errors);
@@ -691,7 +703,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
   result = SelectAndForward(pytmpl, pytmpl->fTI->fLowPriority, args, nargsf,
                             kwds, false /* implicitOkay */,
                             false /* use_targs */, sighash, errors);
-  if (result)
+  if (result || CalleeThrewCppException())
     TPPCALL_RETURN;
 
   // error reporting is fraud, given the numerous steps taken, but more details
@@ -766,6 +778,38 @@ static int tpp_setuseffi(CPPOverload*, PyObject*, void*) {
 }
 
 //-----------------------------------------------------------------------------
+static PyObject* tpp_getthreaded(TemplateProxy* self, void*) {
+  return PyBool_FromLong(self->fTI->fCallFlags & CallContext::kReleaseGIL);
+}
+
+//-----------------------------------------------------------------------------
+static int tpp_setthreaded(TemplateProxy* self, PyObject* value, void*) {
+  int istrue = value ? PyObject_IsTrue(value) : 0; // accept delete as false
+  if (istrue == -1)
+    return -1;
+
+  TemplateInfo& ti = *self->fTI;
+  auto apply = [istrue](CPPOverload* ol) {
+    if (!ol)
+      return;
+    if (istrue)
+      ol->fMethodInfo->fFlags |= CallContext::kReleaseGIL;
+    else
+      ol->fMethodInfo->fFlags &= ~CallContext::kReleaseGIL;
+  };
+  if (istrue)
+    ti.fCallFlags |= CallContext::kReleaseGIL;
+  else
+    ti.fCallFlags &= ~CallContext::kReleaseGIL;
+  for (CPPOverload* ol : {ti.fNonTemplated, ti.fTemplated, ti.fLowPriority})
+    apply(ol);
+  for (auto& entry : ti.fDispatchMap)
+    for (auto& dispatch : entry.second)
+      apply(dispatch.second);
+  return 0;
+}
+
+//-----------------------------------------------------------------------------
 static PyObject* tpp_gettemplateargs(TemplateProxy* self, void*) {
   if (!self->fTemplateArgs) {
     Py_RETURN_NONE;
@@ -789,6 +833,10 @@ static PyGetSetDef tpp_getset[] = {
     {(char*)"__doc__", (getter)tpp_doc, (setter)tpp_doc_set, nullptr, nullptr},
     {(char*)"__useffi__", (getter)tpp_getuseffi, (setter)tpp_setuseffi,
      (char*)"unused", nullptr},
+    {(char*)"__release_gil__", (getter)tpp_getthreaded,
+     (setter)tpp_setthreaded,
+     (char*)"If true, releases GIL on call into C++, for all instantiations",
+     nullptr},
     {(char*)"__template_args__", (getter)tpp_gettemplateargs,
      (setter)tpp_settemplateargs,
      (char*)"the template arguments for this method", nullptr},

@@ -399,6 +399,14 @@ cpyrt::Utility::FindBinaryOperator(const std::string& lcname,
 
 //----------------------------------------------------------------------------
 static inline std::string AnnotationAsText(PyObject* pyobj) {
+  // Builtin annotations name the C++ types Python's own values convert to,
+  // the same choices AddTypeName makes for arguments.
+  if (pyobj == Py_None)
+    return "void";
+  if (pyobj == (PyObject*)&PyFloat_Type)
+    return "double";
+  if (pyobj == (PyObject*)&PyUnicode_Type)
+    return "std::string";
   if (!PyUnicode_Check(pyobj)) {
     PyObject* pystr = PyObject_GetAttr(pyobj, cpyrt::PyStrings::gName);
     if (!pystr) {

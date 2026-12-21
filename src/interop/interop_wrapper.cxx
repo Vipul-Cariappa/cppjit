@@ -131,6 +131,13 @@ static bool loadDispatchAPI(const InterOpPaths& Paths) {
   return true;
 }
 
+// Default to 2 if not given; clang-repl and Cling both default to 0.
+static int requestedOptLevel() {
+  if (const char* level = getenv("CPPJIT_OPT_LEVEL"))
+    return atoi(level);
+  return 2;
+}
+
 // CppInterOp itself appends CPPINTEROP_EXTRA_INTERPRETER_ARGS inside
 // CreateInterpreter, so nothing needs to be forwarded from here.
 static interop::TInterp_t
@@ -139,6 +146,8 @@ acquireOrCreateInterpreter(const InterOpPaths& Paths) {
     return existingInterp;
 
   std::vector<const char*> args = {"-std=c++17"};
+  static const std::string optFlag = "-O" + std::to_string(requestedOptLevel());
+  args.push_back(optFlag.c_str());
 #if !(defined(__arm64__) && defined(__APPLE__))
   // apple silicon clang rejects -march=native
   args.push_back("-march=native");
@@ -167,17 +176,16 @@ static void configureInterpreter(const InterOpPaths& Paths) {
   if (getenv("CPPJIT_DISABLE_FASTPATH"))
     gEnableFastPath = false;
 
-  // set opt level (default to 2 if not given; Cling itself defaults to 0)
-  int optLevel = 2;
-
-  if (getenv("CPPJIT_OPT_LEVEL"))
-    optLevel = atoi(getenv("CPPJIT_OPT_LEVEL"));
-
-  if (optLevel != 0) {
+#ifdef CPPJIT_USE_CLING
+  // Cling can also change the level of an already-running interpreter, such
+  // as one a host created; clang-repl ignores this pragma and only honours
+  // the -O flag passed at creation.
+  if (int optLevel = requestedOptLevel()) {
     std::ostringstream s;
     s << "#pragma cling optimize " << optLevel;
     Cpp::Process(s.str().c_str());
   }
+#endif
 
   for (const std::string& dir : Paths.IncludeDirs)
     Cpp::AddIncludePath(dir.c_str());
@@ -1304,37 +1312,44 @@ std::string interop::GetMethodArgDefault(TCppMethod_t method,
 }
 
 interop::TCppIndex_t
-interop::CompareMethodArgType(TCppMethod_t /*method*/, TCppIndex_t /*iarg*/,
-                              const std::string& /*req_type*/) {
-  // if (method) {
-  //     TFunction* f = m2f(method);
-  //     TMethodArg* arg = (TMethodArg
-  //     *)f->GetListOfMethodArgs()->At((int)iarg); void *argqtp =
-  //     gInterpreter->TypeInfo_QualTypePtr(arg->GetTypeInfo());
+interop::CompareMethodArgType(TCppMethod_t method, TCppIndex_t iarg,
+                              const std::string& req_type) {
+  // Scores below 10 are compatible, lower is closer (see GetArgMatchScore).
+  constexpr size_t kIncompatible = 10;
+  TCppType_t arg = method ? Cpp::GetFunctionArgType(method, iarg) : nullptr;
+  TCppType_t req = interop::GetType(req_type, /*enable_slow_lookup=*/true);
+  if (!arg || !req)
+    return kIncompatible;
 
-  //     TypeInfo_t *reqti = gInterpreter->TypeInfo_Factory(req_type.c_str());
-  //     void *reqqtp = gInterpreter->TypeInfo_QualTypePtr(reqti);
+  if (Cpp::IsSameType(Cpp::GetCanonicalType(arg), Cpp::GetCanonicalType(req)))
+    return 0;
 
-  //     if (ArgSimilarityScore(argqtp, reqqtp) < 10) {
-  //         return ArgSimilarityScore(argqtp, reqqtp);
-  //     }
-  //     else { // Match using underlying types
-  //         if(gInterpreter->IsPointerType(argqtp))
-  //             argqtp =
-  //             gInterpreter->TypeInfo_QualTypePtr(gInterpreter->GetPointerType(argqtp));
+  // References and top-level const do not change which object is passed.
+  auto value_type = [](TCppType_t type) {
+    if (Cpp::IsReferenceType(type)) // GetNonReferenceType is null otherwise
+      type = Cpp::GetNonReferenceType(type);
+    return Cpp::GetCanonicalType(type);
+  };
+  TCppType_t argValue = value_type(arg);
+  TCppType_t reqValue = value_type(req);
+  TCppScope_t argClass = Cpp::GetScopeFromType(argValue);
+  TCppScope_t reqClass = Cpp::GetScopeFromType(reqValue);
+  if (Cpp::IsSameType(argValue, reqValue) || (argClass && argClass == reqClass))
+    return 1;
 
-  //         // Handles reference types and strips qualifiers
-  //         TypeInfo_t *arg_ul = gInterpreter->GetNonReferenceType(argqtp);
-  //         TypeInfo_t *req_ul = gInterpreter->GetNonReferenceType(reqqtp);
-  //         argqtp =
-  //         gInterpreter->TypeInfo_QualTypePtr(gInterpreter->GetUnqualifiedType(gInterpreter->TypeInfo_QualTypePtr(arg_ul)));
-  //         reqqtp =
-  //         gInterpreter->TypeInfo_QualTypePtr(gInterpreter->GetUnqualifiedType(gInterpreter->TypeInfo_QualTypePtr(req_ul)));
+  if (Cpp::IsBuiltin(argValue) && Cpp::IsBuiltin(reqValue) &&
+      !Cpp::IsPointerType(argValue) && !Cpp::IsPointerType(reqValue))
+    return 2; // arithmetic conversion
 
-  //         return ArgSimilarityScore(argqtp, reqqtp);
-  //     }
-  // }
-  return 0; // Method is not valid
+  if (argClass && reqClass && Cpp::IsSubclass(reqClass, argClass))
+    return 3; // derived-to-base
+
+  // Numba hands over an object to bind to a reference as a pointer to it.
+  if (Cpp::IsReferenceType(arg) && Cpp::IsPointerType(req) &&
+      Cpp::IsSameType(argValue, Cpp::GetCanonicalType(Cpp::GetPointeeType(req))))
+    return 1;
+
+  return kIncompatible;
 }
 
 std::string interop::GetMethodSignature(TCppMethod_t method,

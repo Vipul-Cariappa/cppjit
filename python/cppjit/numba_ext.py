@@ -1,10 +1,12 @@
 """cppjit extensions for numba"""
 
+import itertools
 import re
 
 import numba
 import numba.core.cgutils as nb_cgu
 import numba.core.datamodel as nb_dm
+import numba.core.errors as nb_errors
 import numba.core.imputils as nb_iutils
 import numba.core.registry as nb_reg
 import numba.core.types as nb_types
@@ -91,8 +93,11 @@ def cpp2numba(val):
 _numba2cpp = dict()
 for key, value in _cpp2numba.items():
     _numba2cpp[value] = key
-# prefer "int" in the case of intc over "int32_t"
+# prefer "int" in the case of intc over "int32_t", and the fixed-width names
+# over whichever of long/long long happened to be listed last
 _numba2cpp[nb_types.intc] = "int"
+_numba2cpp[nb_types.int64] = "int64_t"
+_numba2cpp[nb_types.uint64] = "uint64_t"
 
 
 def numba2cpp(val):
@@ -101,8 +106,8 @@ def numba2cpp(val):
         if val == nb_types.int64:  # Python int
             # TODO: this is only necessary until "best matching" is in place
             val = nb_types.intc  # more likely match candidate
-    elif isinstance(val, numba.types.CPointer):
-        return _numba2cpp[val.dtype]
+    if isinstance(val, numba.types.CPointer):
+        return _numba2cpp[val.dtype] + "*"
     elif isinstance(val, numba.types.RawPointer):
         return _numba2cpp[nb_types.voidptr]
     elif isinstance(val, numba.types.Array):
@@ -179,6 +184,49 @@ def cpp2ir(val):
 #
 # C++ function pointer -> Numba
 #
+_trampoline_ids = itertools.count()
+
+
+def _numba_side_params(func, args):
+    # For each argument, the C++ type of what Numba actually passes and how
+    # to hand it on to the callee - or None when the callee's own parameter
+    # types already match, so it can be called directly.
+    (info,) = func.func_overloads_types.values()
+    params, needed = [], False
+    for i, (arg, cpp_type) in enumerate(zip(args, info["input_types"])):
+        cpp_type = cpp_type.strip()
+        if isinstance(arg, CppClassNumbaType):
+            # a C++ object arrives as a pointer to it
+            params.append((arg._scope.__cpp_name__ + "*", "a%d" % i if cpp_type.endswith("*") else "*a%d" % i))
+            needed |= not cpp_type.endswith(("&", "*"))
+        elif isinstance(arg, (nb_types.CPointer, nb_types.RawPointer, nb_types.Array)):
+            params.append((cpp_type, "a%d" % i))
+        else:
+            native = numba2cpp(arg)
+            params.append((native, "a%d" % i))
+            needed |= native != cpp_type
+    return params if needed else None
+
+
+def _conversion_trampoline(func, params):
+    # A C++ shim taking exactly what Numba passes and calling the real
+    # function through its own signature, so that clang applies the
+    # conversions and the by-value/by-reference ABI.
+    (info,) = func.func_overloads_types.values()
+    ret = info["return_type"]
+    name = "trampoline%d" % next(_trampoline_ids)
+    decl = ", ".join("%s a%d" % (t, i) for i, (t, _) in enumerate(params))
+    call = ", ".join(expr for _, expr in params)
+    cppjit.cppdef(
+        "namespace __cppjit_numba { %s %s(%s) {\n"
+        "  using target_t = %s (*)(%s);\n"
+        "  return reinterpret_cast<target_t>(%dULL)(%s);\n"
+        "} }"
+        % (ret, name, decl, ret, ", ".join(info["input_types"]), cppjit.addressof(func), call)
+    )
+    return cppjit.addressof(getattr(cppjit.gbl.__cppjit_numba, name))
+
+
 class CppFunctionNumbaType(nb_types.Callable):
     targetdescr = nb_reg.cpu_target
     requires_gil = False
@@ -194,6 +242,7 @@ class CppFunctionNumbaType(nb_types.Callable):
         self._impl_keys = dict()
         self._arg_set_matched = tuple()
         self.ret_type = None
+        self._address = None  # set when calls go through a conversion trampoline
 
     def is_precise(self):
         return True  # by definition
@@ -207,6 +256,15 @@ class CppFunctionNumbaType(nb_types.Callable):
         ol = CppFunctionNumbaType(
             self._func.__overload__(numba_arg_convertor(args)), self._is_method
         )
+
+        params = _numba_side_params(ol._func, args)
+        if params and not self._is_method:
+            ol._address = _conversion_trampoline(ol._func, params)
+        elif params and any(t.endswith("*") and e.startswith("*") for t, e in params):
+            raise nb_errors.TypingError(
+                "%s takes a C++ class by value, which is not supported for "
+                "methods; take it by (const) reference" % ol._func.__cpp_name__
+            )
 
         thistype = None
         if self._is_method:
@@ -256,6 +314,8 @@ class CppFunctionNumbaType(nb_types.Callable):
     # TODO: Remove the redundancy of __overload__ matching and use this function
     # to only obtain the address given the matched overload
     def get_pointer(self, func):
+        if self._address:
+            return self._address
         if func is None:
             func = self._func
 
@@ -294,9 +354,10 @@ class CppFunctionModel(nb_dm.models.PrimitiveModel):
 
 @nb_iutils.lower_constant(CppFunctionNumbaType)
 def constant_function_pointer(context, builder, ty, pyval):
-    # TODO: needs to exist for the proper flow, but why? The lowering of the
-    # actual overload is handled dynamically.
-    return
+    # Calls are lowered through the selected overload's address (see
+    # lower_external_call), so this value is never called through; it only has
+    # to exist, e.g. for parfors to pass the function into the gufunc.
+    return context.get_constant_null(ty)
 
 
 #
