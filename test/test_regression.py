@@ -1794,3 +1794,31 @@ class TestREGRESSION:
             "assert max(blocks) - min(blocks) < 64, blocks\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True)
+
+    def test59_exception_with_multiple_bases(self):
+        """A thrown exception whose std::exception base is not at offset 0"""
+
+        import cppjit
+
+        # the C++ exception is caught as std::exception&, so the address is
+        # that of the std::exception subobject; binding it as the actual
+        # (most derived) class without adjusting for the base offset used to
+        # copy construct from the wrong memory and abort the process
+        cppjit.cppdef(r"""\
+        namespace ExcMultiBase {
+            struct Tag { virtual ~Tag() {} long fPadding[4]; };
+            struct Error : Tag, std::runtime_error {
+                Error() : std::runtime_error("multi-base boom") {}
+            };
+            void thrower() { throw Error(); }
+        }""")
+
+        ns = cppjit.gbl.ExcMultiBase
+
+        with raises(ns.Error) as excinfo:
+            ns.thrower()
+        assert excinfo.value.what() == "multi-base boom"
+
+        # the same exception is catchable through its (offset) base class
+        with raises(cppjit.gbl.std.runtime_error):
+            ns.thrower()
