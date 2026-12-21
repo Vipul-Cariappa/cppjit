@@ -1794,3 +1794,36 @@ class TestREGRESSION:
             "assert max(blocks) - min(blocks) < 64, blocks\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True)
+
+    def test60_opt_level_reaches_interpreter(self):
+        """CPPJIT_OPT_LEVEL (default 2) sets the level JIT-ed code is built at"""
+
+        import subprocess
+
+        # the level is fixed when the interpreter is created, so each setting
+        # needs a fresh process
+        code = (
+            "import cppjit\n"
+            "cppjit.cppdef('''\n"
+            "int jit_is_optimized() {\n"
+            "#ifdef __OPTIMIZE__\n"
+            "  return 1;\n"
+            "#else\n"
+            "  return 0;\n"
+            "#endif\n"
+            "}''')\n"
+            "print(cppjit.gbl.jit_is_optimized())\n"
+        )
+        for level, expected in ((None, "1"), ("0", "0"), ("2", "1")):
+            env = dict(os.environ)
+            env.pop("CPPJIT_OPT_LEVEL", None)
+            if level is not None:
+                env["CPPJIT_OPT_LEVEL"] = level
+            out = subprocess.run(
+                [sys.executable, "-c", code],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            assert out.split()[-1] == expected, (level, out)
