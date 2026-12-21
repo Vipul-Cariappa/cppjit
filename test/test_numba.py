@@ -755,6 +755,28 @@ class TestNUMBA:
         result = mul_njit(vector, 5)
         assert result == matrix2
 
+    def test15_integer_literal_arguments(self):
+        """Numba-JITing of a function called with Python integer constants"""
+
+        import cppjit
+
+        cppjit.cppdef(r"""\
+        double numba_mixed15(double a, double b, double c,
+                             int i1, int i2, int i3, double d) {
+            return (a + b + c + d) * (i1 + i2 + i3);
+        }""")
+
+        I1, I2, I3 = 2, 3, 5
+
+        @numba.jit(nopython=True)
+        def go_fast(a, b):
+            return cppjit.gbl.numba_mixed15(a, b, 0.25, I1, I2, I3, 0.75)
+
+        assert go_fast(1.5, 2.5) == (1.5 + 2.5 + 0.25 + 0.75) * 10
+        assert go_fast(1.5, 2.5) == cppjit.gbl.numba_mixed15(
+            1.5, 2.5, 0.25, I1, I2, I3, 0.75
+        )
+
 
 @mark.skipif(has_numba == False, reason="numba not found")
 class TestNUMBA_DOC:
