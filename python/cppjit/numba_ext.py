@@ -109,11 +109,11 @@ def numba2cpp(val):
         return "std::vector<" + _numba2cpp[val.dtype] + ">"
     elif isinstance(val, CppClassNumbaType):
         return val._scope.__cpp_name__
-    else:
-        try:
-            return _numba2cpp[val]
-        except:
-            raise RuntimeError("Type mapping failed from Numba to C++ for ", val)
+
+    try:
+        return _numba2cpp[val]
+    except KeyError:
+        raise RuntimeError("Type mapping failed from Numba to C++ for ", val)
 
 
 def numba_arg_convertor(args):
