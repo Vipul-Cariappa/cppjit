@@ -134,6 +134,27 @@ inline PyObject* cpyrt::CPPMethod::ExecuteFast(void* self, ptrdiff_t offset,
     // TODO: factor this code with the same in ProxyWrappers (and cache it there
     // to be able to look up based on TCppType_t):
     interop::TCppScope_t actual = interop::GetActualClass(exc_type, &e);
+
+    // `e` refers to the std::exception subobject, which need not live at the
+    // start of the most derived object (e.g. boost::wrapexcept<> declares
+    // another base first). Adjust the address for the down-cast before the
+    // actual class is used to bind and copy it: without the adjustment, the
+    // copy constructor reads from the wrong memory and typically aborts the
+    // process. If the cast can not be made, report the exception as the
+    // declared base class instead.
+    void* exc_addr = (void*)&e;
+    if (actual && actual != exc_type) {
+      ptrdiff_t exc_offset =
+          interop::IsSubclass(actual, exc_type)
+              ? interop::GetBaseOffset(actual, exc_type, exc_addr,
+                                       -1 /* down-cast */, true /* rerror */)
+              : (ptrdiff_t)-1;
+      if (exc_offset == -1)
+        actual = exc_type;
+      else
+        exc_addr = (void*)((intptr_t)exc_addr + exc_offset);
+    }
+
     const std::string& finalname = interop::GetScopedFinalName(actual);
     const std::string& parentname = TypeManip::extract_namespace(finalname);
     PyObject* parent = CreateScopeProxy(parentname);
@@ -151,7 +172,7 @@ inline PyObject* cpyrt::CPPMethod::ExecuteFast(void* self, ptrdiff_t offset,
       // create a copy of the exception (TODO: factor this code with the same in
       // ProxyWrappers)
       PyObject* pyclass = cpyrt::GetScopeProxy(actual);
-      PyObject* source = BindCppObjectNoCast(&e, actual);
+      PyObject* source = BindCppObjectNoCast(exc_addr, actual);
       PyObject* pyexc_copy =
           PyObject_CallFunctionObjArgs(pyclass, source, nullptr);
       Py_DECREF(source);
