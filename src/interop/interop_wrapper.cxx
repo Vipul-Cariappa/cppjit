@@ -177,6 +177,14 @@ static void expandOriginInInterpreterArgs() {
 #endif
 }
 
+// The optimization level for JIT-ed code: CPPJIT_OPT_LEVEL, or 2 if not given
+// (clang-repl and Cling both default to 0).
+static int requestedOptLevel() {
+  if (const char* level = getenv("CPPJIT_OPT_LEVEL"))
+    return atoi(level);
+  return 2;
+}
+
 // CppInterOp itself appends CPPINTEROP_EXTRA_INTERPRETER_ARGS inside
 // CreateInterpreter, so nothing needs to be forwarded from here.
 static interop::TInterp_t acquireOrCreateInterpreter(const InterOpPaths& Paths,
@@ -187,6 +195,8 @@ static interop::TInterp_t acquireOrCreateInterpreter(const InterOpPaths& Paths,
   expandOriginInInterpreterArgs();
 
   std::vector<const char*> args = {CxxStd ? CxxStd : "-std=c++17"};
+  const std::string optFlag = "-O" + std::to_string(requestedOptLevel());
+  args.push_back(optFlag.c_str());
 #if !(defined(__arm64__) && defined(__APPLE__))
   // apple silicon clang rejects -march=native
   args.push_back("-march=native");
@@ -212,17 +222,16 @@ static void configureInterpreter(const InterOpPaths& Paths) {
       g_builtins.insert(name + a);
   }
 
-  // set opt level (default to 2 if not given; Cling itself defaults to 0)
-  int optLevel = 2;
-
-  if (getenv("CPPJIT_OPT_LEVEL"))
-    optLevel = atoi(getenv("CPPJIT_OPT_LEVEL"));
-
-  if (optLevel != 0) {
+#ifdef CPPJIT_USE_CLING
+  // Cling can also change the level of an already-running interpreter, such
+  // as one a host created; clang-repl ignores this pragma and only honours
+  // the -O flag passed at creation (see acquireOrCreateInterpreter).
+  if (int optLevel = requestedOptLevel()) {
     std::ostringstream s;
     s << "#pragma cling optimize " << optLevel;
     Cpp::Process(s.str().c_str());
   }
+#endif
 
   for (const std::string& dir : Paths.IncludeDirs)
     Cpp::AddIncludePath(dir.c_str());
